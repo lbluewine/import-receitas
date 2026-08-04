@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CELK — Preencher Dispensação
 // @namespace    celk.preencher.dispensacao
-// @version      0.6.0
+// @version      0.7.0
 // @description  Mantém o preenchimento automático e reformula a janela de revisão em cabeçalho fixo, corpo rolável e rodapé de ações.
 // @match        https://criciuma.celk.com.br/materiais/dispensacao/*
 // @run-at       document-idle
@@ -65,17 +65,23 @@
         'input[wicketpath^="formModal_modals_"][wicketpath$="_content_form_btnAdicionar"]';
 
     /* ------------------------------------------------------------------ */
-    /* LIMITE DE DISPENSAÇÃO                                              */
+    /* QUANTIDADE A DISPENSAR                                             */
     /*                                                                    */
-    /* Quantos DIAS de tratamento cabem em uma dispensação. O total que   */
-    /* aparece na janela de revisão é calculado a partir da posologia:    */
+    /* A janela de revisão mostra o que sai da farmácia agora, e não o     */
+    /* total prescrito para todo o tratamento. A conta é:                 */
     /*                                                                    */
-    /*   1x ao dia  x 60 dias =  60                                       */
-    /*   2x ao dia  x 60 dias = 120                                       */
-    /*   1x semana  x 60 dias =   8                                       */
+    /*   1. quanto o paciente usa em 60 dias (posologia x período);        */
+    /*   2. quantas CARTELAS INTEIRAS cabem nisso, arredondando para       */
+    /*      baixo, sempre no mínimo uma;                                   */
+    /*   3. quantidade = cartelas x tamanho da cartela.                    */
     /*                                                                    */
-    /* O valor NUNCA aumenta o que foi prescrito: se a receita pede menos */
-    /* que o limite, vale o que está na receita.                          */
+    /*   LEVOTIROXINA 1x/dia, cartela 50 -> 60/50 = 1,2 -> 1 x 50 =  50   */
+    /*   OMEPRAZOL    1x/dia, cartela 14 -> 60/14 = 4,28 -> 4 x 14 =  56  */
+    /*   NITROFURANT. 1x/dia, cartela  7 -> 60/7  = 8,57 -> 8 x  7 =  56  */
+    /*                                                                    */
+    /* Cartela não se parte: o resultado pode ficar acima do que o médico */
+    /* prescreveu (receita de 30 com cartela de 50 sai 50). Quando isso   */
+    /* acontece, a linha avisa "acima do prescrito".                      */
     /*                                                                    */
     /* Só a janela de revisão é afetada. A receita importada e o histórico */
     /* continuam mostrando a quantidade original.                         */
@@ -84,46 +90,70 @@
     const DIAS_PADRAO_DISPENSACAO = 60;
 
     /*
-     * ATENÇÃO: os valores abaixo são um PONTO DE PARTIDA, não um protocolo.
-     * Confira cada linha contra as regras da sua farmácia antes de usar.
+     * Se virar true, a quantidade nunca passa do que o médico prescreveu:
+     * a conta usa o menor valor entre os 60 dias e a receita, e só então
+     * arredonda em cartelas. Deixe false para o comportamento acima.
+     */
+    const RESPEITAR_QUANTIDADE_DA_RECEITA = false;
+
+    /*
+     * COMPRIMIDOS (ou unidades) POR CARTELA.
      *
-     * Formato:  "TRECHO DO NOME": dias
+     * Formato:  "TRECHO DO NOME": tamanho da cartela
      *
      * A comparação é por trecho do nome, sem acento e sem diferenciar
      * maiúsculas, e a entrada mais específica vence. Assim "LEVOTIROXINA"
      * pega todas as apresentações, e "LEVOTIROXINA 100MCG" sobrepõe apenas
-     * aquela concentração, se você quiser tratá-la à parte.
+     * aquela concentração, se ela vier em cartela diferente.
      *
-     * Para liberar um item do limite, use um número alto (ex.: 999).
+     * O que NÃO estiver aqui é tratado como cartela de 1, ou seja, sai a
+     * quantidade exata de 60 dias, sem arredondamento.
      */
-    const LIMITES_DISPENSACAO = {
-        /* Antibióticos: dispensados pelo ciclo completo, não por 60 dias. */
-        "AMOXICILINA": 10,
-        "AMOXICILINA + CLAVULANATO": 10,
-        "AZITROMICINA": 5,
-        "CEFALEXINA": 10,
-        "CIPROFLOXACINO": 7,
-        "CLARITROMICINA": 7,
-        "DOXICICLINA": 10,
-        "METRONIDAZOL": 7,
+    const CARTELAS = {
+        /* Confirmados por você. */
+        "LEVOTIROXINA": 50,
+        "OMEPRAZOL": 14,
         "NITROFURANTOINA": 7,
-        "SULFAMETOXAZOL": 10,
-
-        /* Ciclos curtos de corticoide. */
-        "PREDNISONA": 10,
-        "PREDNISOLONA": 10,
-
-        /* Cartelas contínuas, ciclo mais longo que o padrão. */
-        "ETINILESTRADIOL": 90,
-        "LEVONORGESTREL": 90,
-        "NORETISTERONA": 90
 
         /*
-         * Uso contínuo (LEVOTIROXINA, LOSARTANA, METFORMINA, SINVASTATINA,
-         * HIDROCLOROTIAZIDA, OMEPRAZOL...) não precisa de linha aqui:
-         * segue o padrão de DIAS_PADRAO_DISPENSACAO.
+         * CONFERIR ANTES DE USAR — os valores abaixo são só um ponto de
+         * partida com embalagens comuns. Cartela errada = quantidade errada
+         * na dispensação. Ajuste ou apague o que não corresponder ao seu
+         * estoque.
          */
+        "ANLODIPINO": 30,
+        "ATENOLOL": 30,
+        "CAPTOPRIL": 30,
+        "ENALAPRIL": 30,
+        "GLIBENCLAMIDA": 30,
+        "HIDROCLOROTIAZIDA": 30,
+        "LOSARTANA": 30,
+        "METFORMINA": 30,
+        "SINVASTATINA": 30,
+        "DIPIRONA": 10,
+        "IBUPROFENO": 10,
+        "PARACETAMOL": 20,
+        "PREDNISONA": 20
     };
+
+    /*
+     * EXCEÇÕES: itens dispensados exatamente como o médico prescreveu,
+     * sem limite de 60 dias e sem arredondar por cartela. Antibióticos e
+     * ciclos fechados entram aqui, porque o tratamento é o que está na
+     * receita.
+     *
+     * Basta um trecho do nome.
+     */
+    const DISPENSAR_CONFORME_RECEITA = [
+        "AMOXICILINA",
+        "AZITROMICINA",
+        "CEFALEXINA",
+        "CIPROFLOXACINO",
+        "CLARITROMICINA",
+        "DOXICICLINA",
+        "METRONIDAZOL",
+        "SULFAMETOXAZOL"
+    ];
 
     const TIPOS_RECEITA = [
         { valor: "306925094", texto: "Branca ATB" },
@@ -762,10 +792,13 @@
                 ${
                     resumo.ajustado
                         ? `
-                            <p class="tm-celk-limite-ajustado">
+                            <p class="tm-celk-limite-ajustado${
+                                resumo.acimaDaReceita
+                                    ? " tm-celk-limite-acima"
+                                    : ""
+                            }">
                                 Receita: <strong>${escapeHtml(resumo.quantidadeReceita)}</strong>
-                                — reduzido para ${escapeHtml(String(resumo.limiteDias))} dias
-                                de tratamento.
+                                — ${escapeHtml(descreverAjusteDispensacao(resumo))}.
                             </p>
                         `
                         : ""
@@ -842,43 +875,73 @@
     }
 
     /*
-     * Reduz a quantidade ao que cabe em uma dispensação. Nunca aumenta: se
-     * a receita pede menos que o limite, vale a receita.
+     * Converte a quantidade prescrita na quantidade que sai da farmácia
+     * agora: 60 dias de tratamento, arredondados para baixo em cartelas
+     * inteiras, sempre no mínimo uma cartela.
      */
     function aplicarLimiteDispensacao(nome, resumo) {
         const prescrito = Number(resumo.quantidade || 0);
-        const dias = obterLimiteDispensacaoEmDias(nome);
-        const maximo = calcularMaximoDaDispensacao(resumo, dias);
 
-        if (!prescrito || !maximo || prescrito <= maximo) {
-            return {
-                ...resumo,
-                quantidadeReceita: resumo.quantidade,
-                limiteDias: dias,
-                ajustado: false
-            };
+        const semAjuste = {
+            ...resumo,
+            quantidadeReceita: resumo.quantidade,
+            cartela: 0,
+            cartelas: 0,
+            acimaDaReceita: false,
+            ajustado: false
+        };
+
+        if (!prescrito || dispensarConformeReceita(nome)) {
+            return semAjuste;
+        }
+
+        const necessario = calcularNecessarioNoPeriodo(
+            resumo,
+            DIAS_PADRAO_DISPENSACAO
+        );
+
+        if (!necessario) {
+            return semAjuste;
+        }
+
+        const cartela = obterTamanhoDaCartela(nome);
+        const alvo = RESPEITAR_QUANTIDADE_DA_RECEITA
+            ? Math.min(necessario, prescrito)
+            : necessario;
+
+        /*
+         * Arredonda para baixo, mas nunca abaixo de uma cartela: não há
+         * como dispensar meia cartela.
+         */
+        const cartelas = Math.max(1, Math.floor(alvo / cartela));
+        const quantidade = cartelas * cartela;
+
+        if (quantidade === prescrito) {
+            return semAjuste;
         }
 
         return {
             ...resumo,
-            quantidade: String(maximo),
+            quantidade: String(quantidade),
             quantidadeReceita: resumo.quantidade,
-            limiteDias: dias,
+            cartela,
+            cartelas,
+            acimaDaReceita: quantidade > prescrito,
             ajustado: true
         };
     }
 
-    function calcularMaximoDaDispensacao(resumo, dias) {
+    /*
+     * Quanto o paciente consome na janela de dias informada. Semana e mês
+     * são convertidos usando 7 e 30 dias.
+     */
+    function calcularNecessarioNoPeriodo(resumo, dias) {
         const frequencia = Number(resumo.frequencia || 0);
 
         if (!frequencia || !dias) {
             return 0;
         }
 
-        /*
-         * Quantos períodos da posologia cabem na janela de dias.
-         * Semana e mês usam 7 e 30 dias.
-         */
         const periodosPorDia =
             resumo.periodo === "semana"
                 ? 1 / 7
@@ -892,19 +955,17 @@
         );
     }
 
-    function obterLimiteDispensacaoEmDias(nome) {
+    function obterTamanhoDaCartela(nome) {
         const alvo = normalizarChaveLimite(nome);
 
         if (!alvo) {
-            return DIAS_PADRAO_DISPENSACAO;
+            return 1;
         }
 
         let melhorChave = "";
-        let melhorValor = DIAS_PADRAO_DISPENSACAO;
+        let melhorValor = 1;
 
-        for (const [medicamento, dias] of Object.entries(
-            LIMITES_DISPENSACAO
-        )) {
+        for (const [medicamento, tamanho] of Object.entries(CARTELAS)) {
             const chave = normalizarChaveLimite(medicamento);
 
             if (!chave || !alvo.includes(chave)) {
@@ -917,11 +978,44 @@
              */
             if (chave.length > melhorChave.length) {
                 melhorChave = chave;
-                melhorValor = Number(dias) || DIAS_PADRAO_DISPENSACAO;
+                melhorValor = Number(tamanho) || 1;
             }
         }
 
         return melhorValor;
+    }
+
+    function descreverAjusteDispensacao(resumo) {
+        const partes = [];
+
+        if (resumo.cartela > 1) {
+            partes.push(
+                `${resumo.cartelas} cartela${
+                    resumo.cartelas > 1 ? "s" : ""
+                } de ${resumo.cartela}`
+            );
+        } else {
+            partes.push(`${DIAS_PADRAO_DISPENSACAO} dias`);
+        }
+
+        if (resumo.acimaDaReceita) {
+            partes.push("acima do prescrito");
+        }
+
+        return partes.join(", ");
+    }
+
+    function dispensarConformeReceita(nome) {
+        const alvo = normalizarChaveLimite(nome);
+
+        if (!alvo) {
+            return false;
+        }
+
+        return DISPENSAR_CONFORME_RECEITA.some(medicamento => {
+            const chave = normalizarChaveLimite(medicamento);
+            return chave && alvo.includes(chave);
+        });
     }
 
     /*
@@ -3421,6 +3515,14 @@
                 color: #8a5a00 !important;
                 font-size: 8.5px;
                 line-height: 1.25;
+            }
+
+            /* Passou do que o médico prescreveu: exige conferência. */
+            .tm-celk-limite-acima {
+                border-color: #e8a33d;
+                background: #fdefd7;
+                color: #8a4b00 !important;
+                font-weight: 700;
             }
 
             .tm-celk-medicamento-bloqueado {
