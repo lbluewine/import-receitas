@@ -2288,21 +2288,18 @@
                 );
             });
 
-            const exato = candidatos.find(item => {
-                if (opcoes.ehMedicamento) {
-                    return medicamentoEquivalente(
-                        item.textContent,
-                        textoOriginal
-                    );
-                }
-
-                const atual = normalizarAutocompleteParaCampo(
-                    item.textContent,
-                    opcoes
-                );
-
-                return atual === desejado;
-            });
+            const exato = opcoes.ehMedicamento
+                ? localizarCandidatoMedicamento(
+                      candidatos,
+                      textoOriginal
+                  )
+                : candidatos.find(
+                      item =>
+                          normalizarAutocompleteParaCampo(
+                              item.textContent,
+                              opcoes
+                          ) === desejado
+                  );
 
             if (exato) {
                 return exato;
@@ -2311,9 +2308,80 @@
             /*
              * Uma opção só é selecionada quando princípio ativo e
              * concentração coincidem integralmente. Apenas metadados de
-             * estoque e o sufixo final COMPRIMIDO(S) são ignorados.
+             * estoque e a forma farmacêutica final são ignorados.
              */
             await esperar(100);
+        }
+
+        return null;
+    }
+
+    /*
+     * Escolhe a apresentação do medicamento em duas etapas:
+     *
+     * 1. Coincidência integral, incluindo a forma farmacêutica. É o caso
+     *    quando o PDF traz "OMEPRAZOL 20 MG CÁPSULA(S)" por extenso.
+     * 2. Coincidência ignorando a forma farmacêutica final, que é o caso
+     *    comum ("OMEPRAZOL 20 MG" na receita).
+     *
+     * Na etapa 2, se sobrar mais de uma apresentação distinta, nada é
+     * selecionado: dispensar a forma errada é um erro clínico, então o
+     * operador precisa decidir.
+     */
+    function localizarCandidatoMedicamento(candidatos, textoReceita) {
+        const ativos = candidatos.filter(
+            item => !produtoEstaInativo(item.textContent)
+        );
+
+        const integral = normalizarAutocomplete(
+            extrairNomeProdutoDoResultado(textoReceita)
+        );
+
+        const exatoComForma = ativos.find(
+            item =>
+                normalizarAutocomplete(
+                    extrairNomeProdutoDoResultado(item.textContent)
+                ) === integral
+        );
+
+        if (exatoComForma) {
+            return exatoComForma;
+        }
+
+        const equivalentes = ativos.filter(item =>
+            medicamentoEquivalente(
+                item.textContent,
+                textoReceita
+            )
+        );
+
+        if (equivalentes.length === 1) {
+            return equivalentes[0];
+        }
+
+        if (equivalentes.length > 1) {
+            const apresentacoes = [
+                ...new Set(
+                    equivalentes.map(item =>
+                        normalizarEspacos(
+                            extrairNomeProdutoDoResultado(
+                                item.textContent
+                            )
+                        )
+                    )
+                )
+            ];
+
+            if (apresentacoes.length > 1) {
+                throw new Error(
+                    `Há mais de uma apresentação para “${textoReceita}”: ` +
+                    `${apresentacoes.join(" | ")}. ` +
+                    "Informe a forma farmacêutica no nome do medicamento " +
+                    "e refaça o preenchimento."
+                );
+            }
+
+            return equivalentes[0];
         }
 
         return null;
@@ -2426,27 +2494,70 @@
         return texto;
     }
 
+    /*
+     * Formas farmacêuticas que o cadastro do CELK acrescenta ao fim do nome
+     * e que os PDFs de receita normalmente não trazem:
+     *
+     * receita:  OMEPRAZOL 20 MG
+     * cadastro: OMEPRAZOL 20 MG CÁPSULA(S)
+     *
+     * Já normalizadas (sem acento, sem pontuação, em maiúsculas), com o
+     * "(S)" do plural virando um "S" no fim.
+     */
+    const FORMAS_FARMACEUTICAS_FINAIS = [
+        "COMPRIMIDO",
+        "COMPRIMIDOREVESTIDO",
+        "CAPSULA",
+        "DRAGEA",
+        "FRASCO",
+        "AMPOLA",
+        "BISNAGA",
+        "TUBO",
+        "SACHE",
+        "ENVELOPE",
+        "SUPOSITORIO",
+        "OVULO",
+        "ADESIVO",
+        "SERINGA",
+        "CARPULE",
+        "UNIDADE",
+        "DOSE",
+        "CAIXA"
+    ];
+
+    const EXPRESSAO_FORMA_FINAL = new RegExp(
+        `(?:${FORMAS_FARMACEUTICAS_FINAIS.join("|")})S?S?$`
+    );
+
+    /*
+     * Produtos que o cadastro mantém apenas por histórico. Nunca devem ser
+     * selecionados automaticamente.
+     */
+    const EXPRESSAO_PRODUTO_INATIVO =
+        /^Z{2,}|INATIVO|EXCLUIDO|DESCONTINUADO|NAOUTILIZAR/;
+
     function normalizarMedicamentoParaComparacao(valor) {
         const produto = extrairNomeProdutoDoResultado(valor);
-        let normalizado = normalizarAutocomplete(produto);
 
         /*
-         * Os PDFs frequentemente trazem apenas:
-         * IBUPROFENO 600 MG
-         *
-         * enquanto o cadastro apresenta:
-         * IBUPROFENO 600MG COMPRIMIDO(S)
-         *
-         * O sufixo COMPRIMIDO(S) é removido somente quando estiver no fim.
-         * Nenhuma outra forma farmacêutica, concentração, volume, via ou
-         * princípio ativo é descartado.
+         * Concentração, volume, via e princípio ativo continuam sendo
+         * exigidos por inteiro. Só a forma farmacêutica final é dispensada
+         * da comparação — e, quando duas apresentações ficam iguais depois
+         * disso, o preenchimento para e pede a escolha manual em vez de
+         * adivinhar (ver localizarCandidatoMedicamento).
          */
-        normalizado = normalizado.replace(
-            /COMPRIMIDOS?S?$/,
+        return normalizarAutocomplete(produto).replace(
+            EXPRESSAO_FORMA_FINAL,
             ""
         );
+    }
 
-        return normalizado;
+    function produtoEstaInativo(valor) {
+        return EXPRESSAO_PRODUTO_INATIVO.test(
+            normalizarAutocomplete(
+                extrairNomeProdutoDoResultado(valor)
+            )
+        );
     }
 
     function medicamentoEquivalente(
