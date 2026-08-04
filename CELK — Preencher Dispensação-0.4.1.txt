@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CELK — Preencher Dispensação
 // @namespace    celk.preencher.dispensacao
-// @version      0.5.0
+// @version      0.6.0
 // @description  Mantém o preenchimento automático e reformula a janela de revisão em cabeçalho fixo, corpo rolável e rodapé de ações.
 // @match        https://criciuma.celk.com.br/materiais/dispensacao/*
 // @run-at       document-idle
@@ -63,6 +63,67 @@
 
     const SELETOR_MODAL_ADICIONAR =
         'input[wicketpath^="formModal_modals_"][wicketpath$="_content_form_btnAdicionar"]';
+
+    /* ------------------------------------------------------------------ */
+    /* LIMITE DE DISPENSAÇÃO                                              */
+    /*                                                                    */
+    /* Quantos DIAS de tratamento cabem em uma dispensação. O total que   */
+    /* aparece na janela de revisão é calculado a partir da posologia:    */
+    /*                                                                    */
+    /*   1x ao dia  x 60 dias =  60                                       */
+    /*   2x ao dia  x 60 dias = 120                                       */
+    /*   1x semana  x 60 dias =   8                                       */
+    /*                                                                    */
+    /* O valor NUNCA aumenta o que foi prescrito: se a receita pede menos */
+    /* que o limite, vale o que está na receita.                          */
+    /*                                                                    */
+    /* Só a janela de revisão é afetada. A receita importada e o histórico */
+    /* continuam mostrando a quantidade original.                         */
+    /* ------------------------------------------------------------------ */
+
+    const DIAS_PADRAO_DISPENSACAO = 60;
+
+    /*
+     * ATENÇÃO: os valores abaixo são um PONTO DE PARTIDA, não um protocolo.
+     * Confira cada linha contra as regras da sua farmácia antes de usar.
+     *
+     * Formato:  "TRECHO DO NOME": dias
+     *
+     * A comparação é por trecho do nome, sem acento e sem diferenciar
+     * maiúsculas, e a entrada mais específica vence. Assim "LEVOTIROXINA"
+     * pega todas as apresentações, e "LEVOTIROXINA 100MCG" sobrepõe apenas
+     * aquela concentração, se você quiser tratá-la à parte.
+     *
+     * Para liberar um item do limite, use um número alto (ex.: 999).
+     */
+    const LIMITES_DISPENSACAO = {
+        /* Antibióticos: dispensados pelo ciclo completo, não por 60 dias. */
+        "AMOXICILINA": 10,
+        "AMOXICILINA + CLAVULANATO": 10,
+        "AZITROMICINA": 5,
+        "CEFALEXINA": 10,
+        "CIPROFLOXACINO": 7,
+        "CLARITROMICINA": 7,
+        "DOXICICLINA": 10,
+        "METRONIDAZOL": 7,
+        "NITROFURANTOINA": 7,
+        "SULFAMETOXAZOL": 10,
+
+        /* Ciclos curtos de corticoide. */
+        "PREDNISONA": 10,
+        "PREDNISOLONA": 10,
+
+        /* Cartelas contínuas, ciclo mais longo que o padrão. */
+        "ETINILESTRADIOL": 90,
+        "LEVONORGESTREL": 90,
+        "NORETISTERONA": 90
+
+        /*
+         * Uso contínuo (LEVOTIROXINA, LOSARTANA, METFORMINA, SINVASTATINA,
+         * HIDROCLOROTIAZIDA, OMEPRAZOL...) não precisa de linha aqui:
+         * segue o padrão de DIAS_PADRAO_DISPENSACAO.
+         */
+    };
 
     const TIPOS_RECEITA = [
         { valor: "306925094", texto: "Branca ATB" },
@@ -699,6 +760,18 @@
                 </button>
 
                 ${
+                    resumo.ajustado
+                        ? `
+                            <p class="tm-celk-limite-ajustado">
+                                Receita: <strong>${escapeHtml(resumo.quantidadeReceita)}</strong>
+                                — reduzido para ${escapeHtml(String(resumo.limiteDias))} dias
+                                de tratamento.
+                            </p>
+                        `
+                        : ""
+                }
+
+                ${
                     item.proximaDispensacao
                         ? `
                             <p class="tm-celk-medicamento-bloqueado">
@@ -761,11 +834,107 @@
             }
         }
 
-        return {
+        return aplicarLimiteDispensacao(item?.nome, {
             frequencia: frequencia || "01",
             periodo: periodo || "dia",
             quantidade
+        });
+    }
+
+    /*
+     * Reduz a quantidade ao que cabe em uma dispensação. Nunca aumenta: se
+     * a receita pede menos que o limite, vale a receita.
+     */
+    function aplicarLimiteDispensacao(nome, resumo) {
+        const prescrito = Number(resumo.quantidade || 0);
+        const dias = obterLimiteDispensacaoEmDias(nome);
+        const maximo = calcularMaximoDaDispensacao(resumo, dias);
+
+        if (!prescrito || !maximo || prescrito <= maximo) {
+            return {
+                ...resumo,
+                quantidadeReceita: resumo.quantidade,
+                limiteDias: dias,
+                ajustado: false
+            };
+        }
+
+        return {
+            ...resumo,
+            quantidade: String(maximo),
+            quantidadeReceita: resumo.quantidade,
+            limiteDias: dias,
+            ajustado: true
         };
+    }
+
+    function calcularMaximoDaDispensacao(resumo, dias) {
+        const frequencia = Number(resumo.frequencia || 0);
+
+        if (!frequencia || !dias) {
+            return 0;
+        }
+
+        /*
+         * Quantos períodos da posologia cabem na janela de dias.
+         * Semana e mês usam 7 e 30 dias.
+         */
+        const periodosPorDia =
+            resumo.periodo === "semana"
+                ? 1 / 7
+                : resumo.periodo === "mes"
+                  ? 1 / 30
+                  : 1;
+
+        return Math.max(
+            1,
+            Math.floor(frequencia * dias * periodosPorDia)
+        );
+    }
+
+    function obterLimiteDispensacaoEmDias(nome) {
+        const alvo = normalizarChaveLimite(nome);
+
+        if (!alvo) {
+            return DIAS_PADRAO_DISPENSACAO;
+        }
+
+        let melhorChave = "";
+        let melhorValor = DIAS_PADRAO_DISPENSACAO;
+
+        for (const [medicamento, dias] of Object.entries(
+            LIMITES_DISPENSACAO
+        )) {
+            const chave = normalizarChaveLimite(medicamento);
+
+            if (!chave || !alvo.includes(chave)) {
+                continue;
+            }
+
+            /*
+             * A entrada mais específica vence: "LEVOTIROXINA 100MCG"
+             * sobrepõe "LEVOTIROXINA".
+             */
+            if (chave.length > melhorChave.length) {
+                melhorChave = chave;
+                melhorValor = Number(dias) || DIAS_PADRAO_DISPENSACAO;
+            }
+        }
+
+        return melhorValor;
+    }
+
+    /*
+     * Torna a busca tolerante à formatação: "25 MCG" e "25MCG" viram a
+     * mesma coisa, assim como "5 MG / ML" e "5MG/ML".
+     */
+    function normalizarChaveLimite(valor) {
+        return normalizar(valor)
+            .replace(/(\d)\s+(MG|MCG|G|ML|UI|MUI|MEQ)\b/g, "$1$2")
+            .replace(/\s*\/\s*/g, "/")
+            .replace(/\s*\+\s*/g, " + ")
+            .replace(/\s+/g, " ")
+            .trim();
     }
 
     function interpretarPosologiaResumida(posologia) {
@@ -3240,6 +3409,18 @@
             .tm-celk-remover:hover {
                 border-color: var(--tm-vermelho);
                 background: #fdecea;
+            }
+
+            .tm-celk-limite-ajustado {
+                grid-column: 2 / -1;
+                margin: 0;
+                padding: 2px 6px;
+                border: 1px solid #f0d59a;
+                border-radius: 4px;
+                background: #fdf6e3;
+                color: #8a5a00 !important;
+                font-size: 8.5px;
+                line-height: 1.25;
             }
 
             .tm-celk-medicamento-bloqueado {
