@@ -165,7 +165,7 @@
                 aria-modal="true"
                 aria-labelledby="tm-celk-titulo-editor"
             >
-                <header class="tm-celk-cabecalho">
+                <div class="tm-celk-cabecalho">
                     <div class="tm-celk-cabecalho-texto">
                         <h2 id="tm-celk-titulo-editor">
                             Revisar dados da dispensação
@@ -193,7 +193,7 @@
                         aria-label="Fechar"
                         title="Fechar (Esc)"
                     >×</button>
-                </header>
+                </div>
 
                 <div class="tm-celk-corpo">
                     <section class="tm-celk-secao">
@@ -293,7 +293,7 @@
                     </section>
                 </div>
 
-                <footer class="tm-celk-rodape">
+                <div class="tm-celk-rodape">
                     <div
                         class="tm-celk-status-editor"
                         data-status
@@ -319,7 +319,7 @@
                             Dispensar
                         </button>
                     </div>
-                </footer>
+                </div>
             </div>
         `;
 
@@ -2739,7 +2739,7 @@
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                padding: 16px;
+                padding: 10px;
                 background: rgba(15, 23, 42, .55);
                 font-family: "Segoe UI", Roboto, Arial, sans-serif;
             }
@@ -2747,16 +2747,16 @@
             .tm-celk-editor-caixa {
                 display: flex;
                 flex-direction: column;
-                width: min(760px, 96vw);
-                max-height: min(90vh, 700px);
+                width: min(700px, 96vw);
+                max-height: min(92vh, 640px);
                 box-sizing: border-box;
                 overflow: hidden;
                 border: 1px solid var(--tm-borda-forte);
                 border-radius: 8px;
                 background: #fff;
                 color: var(--tm-texto);
-                font-size: 11px;
-                line-height: 1.3;
+                font-size: 9px;
+                line-height: 1.28;
                 text-align: left;
                 box-shadow: 0 14px 40px rgba(15, 23, 42, .34);
             }
@@ -2766,14 +2766,25 @@
                 outline-offset: 1px;
             }
 
+            /*
+             * O CELK aplica texto branco com sombra em faixas de cabeçalho.
+             * A janela usa <div> em vez de <header>/<footer> justamente para
+             * escapar dessas regras por tag; a limpeza abaixo cobre o que
+             * ainda venha de seletores mais específicos da página.
+             */
+            .tm-celk-editor-caixa,
+            .tm-celk-editor-caixa * {
+                text-shadow: none !important;
+            }
+
             /* Cabeçalho ------------------------------------------------- */
 
             .tm-celk-cabecalho {
                 display: grid;
                 grid-template-columns: minmax(0, 1fr) auto auto;
                 align-items: center;
-                gap: 10px;
-                padding: 7px 10px;
+                gap: 8px;
+                padding: 4px 7px;
                 border-bottom: 1px solid var(--tm-borda);
                 background: linear-gradient(180deg, #fcfdff, #f1f5fa);
             }
@@ -2785,7 +2796,7 @@
             .tm-celk-editor-caixa h2 {
                 margin: 0;
                 color: var(--tm-texto);
-                font-size: 13px;
+                font-size: 11px;
                 font-weight: 700;
                 line-height: 1.2;
                 text-align: left;
@@ -2796,24 +2807,29 @@
              * indicada pelo ponto colorido e pelo fundo do selo, não pela
              * cor da fonte.
              */
+            .tm-celk-paciente,
+            .tm-celk-paciente .tm-celk-paciente-rotulo,
+            .tm-celk-paciente .tm-celk-paciente-valor {
+                color: var(--tm-texto) !important;
+            }
+
             .tm-celk-paciente {
                 display: flex;
                 align-items: center;
-                gap: 6px;
-                max-width: 340px;
+                gap: 5px;
+                max-width: 320px;
                 min-width: 0;
-                padding: 3px 9px;
+                padding: 2px 8px;
                 border: 1px solid transparent;
                 border-radius: 999px;
-                color: var(--tm-texto);
-                font-size: 10.5px;
+                font-size: 9px;
             }
 
             .tm-celk-paciente::before {
                 content: "";
                 flex: none;
-                width: 7px;
-                height: 7px;
+                width: 6px;
+                height: 6px;
                 border-radius: 50%;
             }
 
@@ -2850,14 +2866,14 @@
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                width: 22px;
-                height: 22px;
+                width: 18px;
+                height: 18px;
                 padding: 0;
                 border: 1px solid transparent;
-                border-radius: 5px;
+                border-radius: 4px;
                 background: transparent;
                 color: var(--tm-texto-fraco);
-                font-size: 16px;
+                font-size: 14px;
                 line-height: 1;
                 cursor: pointer;
             }
@@ -2873,8 +2889,8 @@
             .tm-celk-corpo {
                 display: flex;
                 flex-direction: column;
-                gap: 11px;
-                padding: 9px 10px;
+                gap: 8px;
+                padding: 6px 7px;
                 overflow-y: auto;
                 overscroll-behavior: contain;
             }
@@ -2883,28 +2899,28 @@
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 8px;
-                margin: 0 0 5px;
+                gap: 6px;
+                margin: 0 0 3px;
             }
 
             .tm-celk-secao-titulo {
                 display: flex;
                 align-items: center;
-                gap: 6px;
+                gap: 5px;
                 margin: 0;
                 color: var(--tm-texto-fraco);
-                font-size: 9px;
+                font-size: 8px;
                 font-weight: 700;
                 letter-spacing: .6px;
                 text-transform: uppercase;
             }
 
             .tm-celk-contador {
-                padding: 0 6px;
+                padding: 0 5px;
                 border-radius: 999px;
                 background: #e5ecf5;
-                color: #35485c;
-                font-size: 9px;
+                color: #35485c !important;
+                font-size: 8px;
                 font-weight: 700;
                 letter-spacing: 0;
             }
@@ -2914,7 +2930,7 @@
             .tm-celk-editor-grade {
                 display: grid;
                 grid-template-columns: repeat(6, minmax(0, 1fr));
-                gap: 6px 8px;
+                gap: 4px 6px;
             }
 
             .tm-celk-campo-profissional,
@@ -2931,14 +2947,19 @@
             .tm-celk-editor-caixa label {
                 display: flex;
                 flex-direction: column;
-                gap: 2px;
+                gap: 1px;
                 min-width: 0;
                 margin: 0;
             }
 
+            /*
+             * A cor leva !important porque as regras do CELK que atingem
+             * <span> são declaradas com !important e venceriam por prioridade
+             * mesmo tendo especificidade menor.
+             */
             .tm-celk-editor-caixa label > span {
-                color: var(--tm-texto-fraco);
-                font-size: 9px;
+                color: var(--tm-texto-fraco) !important;
+                font-size: 8px;
                 font-weight: 700;
                 letter-spacing: .3px;
                 line-height: 1.2;
@@ -2948,16 +2969,16 @@
             .tm-celk-editor-caixa input,
             .tm-celk-editor-caixa select {
                 width: 100%;
-                min-height: 25px;
+                min-height: 20px;
                 box-sizing: border-box;
                 margin: 0;
-                padding: 3px 6px;
+                padding: 2px 5px;
                 border: 1px solid var(--tm-borda-forte);
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #fff;
                 color: var(--tm-texto);
                 font-family: inherit;
-                font-size: 11px;
+                font-size: 9.5px;
             }
 
             /* Campo numérico com setas de ajuste ------------------------ */
@@ -2965,7 +2986,7 @@
             .tm-celk-numero-campo {
                 display: flex;
                 align-items: stretch;
-                gap: 2px;
+                gap: 1px;
                 min-width: 0;
             }
 
@@ -2978,7 +2999,7 @@
                 display: flex;
                 flex: none;
                 flex-direction: column;
-                width: 14px;
+                width: 11px;
             }
 
             .tm-celk-passos button {
@@ -2986,14 +3007,14 @@
                 flex: 1 1 50%;
                 align-items: center;
                 justify-content: center;
-                width: 14px;
+                width: 11px;
                 min-height: 0;
                 padding: 0;
                 border: 1px solid var(--tm-borda-forte);
                 background: #fff;
                 color: var(--tm-texto-fraco);
                 font-family: inherit;
-                font-size: 6px;
+                font-size: 5px;
                 line-height: 1;
                 cursor: pointer;
             }
@@ -3027,15 +3048,15 @@
             .tm-celk-medicamentos-editor {
                 display: flex;
                 flex-direction: column;
-                gap: 5px;
+                gap: 3px;
             }
 
             .tm-celk-medicamento-linha {
                 display: grid;
-                grid-template-columns: 20px minmax(0, 1fr) auto 24px;
-                gap: 5px 8px;
+                grid-template-columns: 16px minmax(0, 1fr) auto 20px;
+                gap: 3px 6px;
                 align-items: end;
-                padding: 6px 8px;
+                padding: 4px 6px;
                 border: 1px solid var(--tm-borda);
                 border-left: 3px solid #cbd5e1;
                 border-radius: 6px;
@@ -3057,12 +3078,12 @@
                 align-items: center;
                 justify-content: center;
                 align-self: center;
-                width: 18px;
-                height: 18px;
+                width: 15px;
+                height: 15px;
                 border-radius: 50%;
                 background: #dde5ef;
                 color: #35485c;
-                font-size: 9px;
+                font-size: 8px;
                 font-weight: 700;
             }
 
@@ -3077,8 +3098,8 @@
 
             .tm-celk-uso-compacto {
                 display: grid;
-                grid-template-columns: 62px 94px 86px;
-                gap: 6px;
+                grid-template-columns: 52px 76px 68px;
+                gap: 5px;
                 align-items: end;
                 min-width: 0;
             }
@@ -3093,14 +3114,14 @@
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                width: 24px;
-                height: 25px;
+                width: 20px;
+                height: 20px;
                 padding: 0;
                 border: 1px solid #e6c3c1;
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #fff;
                 color: var(--tm-vermelho-escuro);
-                font-size: 15px;
+                font-size: 13px;
                 line-height: 1;
                 cursor: pointer;
             }
@@ -3113,23 +3134,23 @@
             .tm-celk-medicamento-bloqueado {
                 grid-column: 2 / -1;
                 margin: 0;
-                padding: 3px 7px;
+                padding: 2px 6px;
                 border: 1px solid #f2b8b5;
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #fdecea;
                 color: var(--tm-vermelho-escuro);
-                font-size: 9.5px;
+                font-size: 8.5px;
                 line-height: 1.25;
             }
 
             .tm-celk-adicionar-medicamento {
-                padding: 3px 9px;
+                padding: 2px 8px;
                 border: 1px solid var(--tm-borda-forte);
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #fff;
                 color: var(--tm-texto);
                 font-family: inherit;
-                font-size: 10px;
+                font-size: 8.5px;
                 font-weight: 600;
                 cursor: pointer;
             }
@@ -3142,11 +3163,11 @@
 
             .tm-celk-lista-vazia {
                 margin: 0;
-                padding: 10px;
+                padding: 8px;
                 border: 1px dashed var(--tm-borda-forte);
-                border-radius: 6px;
+                border-radius: 5px;
                 color: var(--tm-texto-fraco);
-                font-size: 10px;
+                font-size: 8.5px;
                 text-align: center;
             }
 
@@ -3160,16 +3181,16 @@
                 display: grid;
                 grid-template-columns: minmax(0, 1fr) auto;
                 align-items: center;
-                gap: 10px;
-                padding: 7px 10px;
+                gap: 8px;
+                padding: 5px 7px;
                 border-top: 1px solid var(--tm-borda);
                 background: #f7f9fc;
             }
 
             .tm-celk-status-editor {
-                min-height: 14px;
+                min-height: 12px;
                 color: var(--tm-verde-escuro);
-                font-size: 10px;
+                font-size: 8.5px;
                 font-weight: 600;
             }
 
@@ -3181,16 +3202,16 @@
                 display: flex;
                 align-items: center;
                 justify-content: flex-end;
-                gap: 7px;
+                gap: 6px;
             }
 
             .tm-celk-editor-acoes button {
-                min-height: 26px;
+                min-height: 22px;
                 margin: 0;
-                padding: 4px 13px;
-                border-radius: 5px;
+                padding: 3px 11px;
+                border-radius: 4px;
                 font-family: inherit;
-                font-size: 11px;
+                font-size: 9.5px;
                 cursor: pointer;
             }
 
@@ -3259,12 +3280,12 @@
                 }
 
                 .tm-celk-medicamento-linha {
-                    grid-template-columns: 20px minmax(0, 1fr) 24px;
+                    grid-template-columns: 16px minmax(0, 1fr) 20px;
                 }
 
                 .tm-celk-uso-compacto {
                     grid-column: 2 / 3;
-                    grid-template-columns: 62px minmax(0, 1fr) 80px;
+                    grid-template-columns: 52px minmax(0, 1fr) 68px;
                 }
 
                 .tm-celk-remover {
