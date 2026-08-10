@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CELK — Preencher Dispensação
 // @namespace    celk.preencher.dispensacao
-// @version      0.7.0
+// @version      0.11.0
 // @description  Mantém o preenchimento automático e reformula a janela de revisão em cabeçalho fixo, corpo rolável e rodapé de ações.
 // @match        https://criciuma.celk.com.br/materiais/dispensacao/*
 // @run-at       document-idle
@@ -67,92 +67,36 @@
     /* ------------------------------------------------------------------ */
     /* QUANTIDADE A DISPENSAR                                             */
     /*                                                                    */
-    /* A janela de revisão mostra o que sai da farmácia agora, e não o     */
-    /* total prescrito para todo o tratamento. A conta é:                 */
+    /* Sai a QUANTIDADE PRESCRITA, sem cálculo de período nem             */
+    /* arredondamento por cartela.                                        */
     /*                                                                    */
-    /*   1. quanto o paciente usa em 60 dias (posologia x período);        */
-    /*   2. quantas CARTELAS INTEIRAS cabem nisso, arredondando para       */
-    /*      baixo, sempre no mínimo uma;                                   */
-    /*   3. quantidade = cartelas x tamanho da cartela.                    */
+    /* A única conversão é a da embalagem, porque "1 caixa" não é uma     */
+    /* quantidade que o CELK aceita — ele espera unidades:                */
     /*                                                                    */
-    /*   LEVOTIROXINA 1x/dia, cartela 50 -> 60/50 = 1,2 -> 1 x 50 =  50   */
-    /*   OMEPRAZOL    1x/dia, cartela 14 -> 60/14 = 4,28 -> 4 x 14 =  56  */
-    /*   NITROFURANT. 1x/dia, cartela  7 -> 60/7  = 8,57 -> 8 x  7 =  56  */
+    /*   1 caixa / 1 cx / 1 cartela   ->  10 unidades                     */
+    /*   1 frasco / 1 fr / 1 ampola   ->   1 unidade                      */
+    /*   60 comprimidos               ->  60 unidades (inalterado)        */
     /*                                                                    */
-    /* Cartela não se parte: o resultado pode ficar acima do que o médico */
-    /* prescreveu (receita de 30 com cartela de 50 sai 50). Quando isso   */
-    /* acontece, a linha avisa "acima do prescrito".                      */
+    /* Para mais de uma embalagem o fator se multiplica: 2 caixas = 20.   */
     /*                                                                    */
-    /* Só a janela de revisão é afetada. A receita importada e o histórico */
-    /* continuam mostrando a quantidade original.                         */
+    /* Só a janela de revisão é afetada. A receita importada e o          */
+    /* histórico continuam mostrando a quantidade original.               */
     /* ------------------------------------------------------------------ */
 
-    const DIAS_PADRAO_DISPENSACAO = 60;
-
     /*
-     * Se virar true, a quantidade nunca passa do que o médico prescreveu:
-     * a conta usa o menor valor entre os 60 dias e a receita, e só então
-     * arredonda em cartelas. Deixe false para o comportamento acima.
+     * Unidades de embalagem e quantas unidades dispensáveis cada uma vale.
+     * Edite aqui se a embalagem padrão da farmácia mudar.
      */
-    const RESPEITAR_QUANTIDADE_DA_RECEITA = false;
-
-    /*
-     * COMPRIMIDOS (ou unidades) POR CARTELA.
-     *
-     * Formato:  "TRECHO DO NOME": tamanho da cartela
-     *
-     * A comparação é por trecho do nome, sem acento e sem diferenciar
-     * maiúsculas, e a entrada mais específica vence. Assim "LEVOTIROXINA"
-     * pega todas as apresentações, e "LEVOTIROXINA 100MCG" sobrepõe apenas
-     * aquela concentração, se ela vier em cartela diferente.
-     *
-     * O que NÃO estiver aqui é tratado como cartela de 1, ou seja, sai a
-     * quantidade exata de 60 dias, sem arredondamento.
-     */
-    const CARTELAS = {
-        /* Confirmados por você. */
-        "LEVOTIROXINA": 50,
-        "OMEPRAZOL": 14,
-        "NITROFURANTOINA": 7,
-
-        /*
-         * CONFERIR ANTES DE USAR — os valores abaixo são só um ponto de
-         * partida com embalagens comuns. Cartela errada = quantidade errada
-         * na dispensação. Ajuste ou apague o que não corresponder ao seu
-         * estoque.
-         */
-        "ANLODIPINO": 30,
-        "ATENOLOL": 30,
-        "CAPTOPRIL": 30,
-        "ENALAPRIL": 30,
-        "GLIBENCLAMIDA": 30,
-        "HIDROCLOROTIAZIDA": 30,
-        "LOSARTANA": 30,
-        "METFORMINA": 30,
-        "SINVASTATINA": 30,
-        "DIPIRONA": 10,
-        "IBUPROFENO": 10,
-        "PARACETAMOL": 20,
-        "PREDNISONA": 20
-    };
-
-    /*
-     * EXCEÇÕES: itens dispensados exatamente como o médico prescreveu,
-     * sem limite de 60 dias e sem arredondar por cartela. Antibióticos e
-     * ciclos fechados entram aqui, porque o tratamento é o que está na
-     * receita.
-     *
-     * Basta um trecho do nome.
-     */
-    const DISPENSAR_CONFORME_RECEITA = [
-        "AMOXICILINA",
-        "AZITROMICINA",
-        "CEFALEXINA",
-        "CIPROFLOXACINO",
-        "CLARITROMICINA",
-        "DOXICICLINA",
-        "METRONIDAZOL",
-        "SULFAMETOXAZOL"
+    const UNIDADES_DE_EMBALAGEM = [
+        {
+            fator: 10,
+            expressao: /\b(?:CAIXAS?|CXS?|CARTELAS?|CART)\b/
+        },
+        {
+            fator: 1,
+            expressao:
+                /\b(?:FRASCOS?|FRS?|AMPOLAS?|AMPS?|TUBOS?|BISNAGAS?|POTES?|SERINGAS?|ENVELOPES?|SACH[EÊ]S?)\b/
+        }
     ];
 
     const TIPOS_RECEITA = [
@@ -170,6 +114,395 @@
      * para ele assim que a revisão é fechada.
      */
     let focoAnteriorEditor = null;
+
+    /* ------------------------------------------------------------------ */
+    /* CATÁLOGO DE MEDICAMENTOS FORNECIDOS                                */
+    /* ------------------------------------------------------------------ */
+
+    /*
+     * Origem: "Relatório de Giro de Estoque" — FARMACIA DISTRITAL BOA VISTA,
+     * período de 01/07/2026 a 31/07/2026. 180 itens, copiados literalmente do
+     * relatório para que uma reexportação futura seja fácil de comparar.
+     *
+     * PARA ATUALIZAR: exporte o relatório novamente e substitua a lista
+     * inteira. Este bloco é IDÊNTICO nos dois userscripts (Importar Receitas
+     * e Preencher Dispensação) — ao mexer em um, replique no outro.
+     *
+     * LIMITE CONHECIDO: o relatório traz o que teve movimento no período. Um
+     * medicamento fornecido, porém parado no mês, não aparece aqui. É por
+     * isso que o painel apenas OCULTA (com contador para revelar) as receitas
+     * sem item do catálogo, em vez de descartá-las.
+     */
+    const CATALOGO_MEDICAMENTOS_FORNECIDOS = [
+        "ACETILCISTEINA 600MG/ENV 5GR (FARM. DISTRITAIS)",
+        "ACICLOVIR 200MG (FARM. DISTRITAIS)",
+        "ACICLOVIR 50MG/G",
+        "ACIDO FOLICO 0,2 MG/ML FRASCO DE 30 ML",
+        "ALBENDAZOL 400MG",
+        "ALBENDAZOL 40MG/ML FRASCO DE 10ML",
+        "ALOPURINOL 100 MG",
+        "AMIODARONA 200MG",
+        "AMITRIPTILINA 25 MG",
+        "AMOXICILINA 250MG/5ML - SUSP. ORAL 60 ML",
+        "AMOXICILINA 500 MG",
+        "AMOXICILINA+CLAVULANATO DE POTÁSSIO 250+62,5MG/5ML - SUSP. ORAL 75ML",
+        "AMOXICILINA+CLAVULANATO DE POTÁSSIO 500+125MG",
+        "ANLODIPINO 5MG",
+        "ATENOLOL 50MG",
+        "AZITROMICINA 200MG/5ML",
+        "AZITROMICINA 500MG",
+        "BENZILPENICILINA BENZATINA 1.200.000UI - PÓ P/ SUSP. INJETÁVEL",
+        "BENZILPENICILINA BENZATINA 600.000UI - PÓ P/ SUSP. INJETÁVEL",
+        "BENZILPENICILINA PROCAINA + BENZILPENICILINA POTASSICA 400.000 UI - PÓ P/ SUSP. INJETÁVEL",
+        "BETAMETASONA (DIPROPIONATO 5MG + FOSFATO DISSÓDICO 2MG) SOL INJ 1ML",
+        "BIPERIDENO 2 MG",
+        "BUPROPIONA 150MG",
+        "CALCIO + COLECALCIFEROL (VITAMINA D) 500MG+400UI (FARM. DISTRITAIS)",
+        "CAPTOPRIL 25MG",
+        "CARBAMAZEPINA 2% - SUSP. ORAL 100 ML",
+        "CARBAMAZEPINA 200 MG",
+        "CARBONATO DE CALCIO 1250MG (EQUIVALENTE 500MG CALCIO ELEMENTAR)",
+        "CARBONATO DE LITIO DE 300MG",
+        "CARVEDILOL 12,5MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 25MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 3,125MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 6,25MG (FARM. DISTRITAIS)",
+        "CEFALEXINA 250MG/5ML -SUSP. ORAL 60 ML",
+        "CEFALEXINA 500 MG",
+        "CEFTRIAXONA 1GR - PÓ P/SOL. INJETÁVEL IM (INTRAMUSCULAR)",
+        "CEFTRIAXONA 500MG- PÓ P/SOL. INJETÁVEL IM (INTRAMUSCULAR)",
+        "CIMETIDINA, 150MG/ML - AMPOLA 2ML",
+        "CINARIZINA 75 MG",
+        "CIPROFLOXACINO 500MG",
+        "CLARITROMICINA 500MG",
+        "CLONAZEPAM 2,5MG/ML - SOL. ORAL 20ML (1 GOTA = 0,1 MG)",
+        "CLONAZEPAM 2MG",
+        "CLOPIDOGREL 75MG (FARM. DISTRITAIS)",
+        "CLORPROMAZINA 100 MG",
+        "CLORPROMAZINA 25 MG",
+        "CLORPROMAZINA 4% - SOL. ORAL GOTAS 20 ML",
+        "COLAGENASE 0,6 A 1,2U/G- 30G POMADA",
+        "DEXAMETASONA 4MG (FARM. DISTRITAIS)",
+        "DEXAMETASONA, ACETATO DE 1MG/G (0,1%) - CREME 10 G",
+        "DEXAMETASONA, FOSFATO DISSODICO 4MG/ML INJ. 2,5ML",
+        "DIAZEPAM 10MG",
+        "DIAZEPAM 5 MG",
+        "DICLOFENACO DE SÓDIO 50 MG",
+        "DICLOFENACO SODICO 25MG/ML INJ. 3ML",
+        "DIGOXINA 0,25MG",
+        "DIPIRONA 500 MG",
+        "DIPIRONA 500MG/ML - SOL. ORAL GOTAS 10 ML",
+        "DIPIRONA SÓDICA 500MG/ML AMPOLA DE 2ML",
+        "DIPIRONA SÓDICA+BROMETO DE N BUTIL ESCOPOLAMINA SOL INJ 5 ML",
+        "DOLUTEGRAVIR 50 MG",
+        "DOXAZOSINA 2MG (FARM. DISTRITAIS)",
+        "ENALAPRIL 10MG",
+        "ENALAPRIL 20MG",
+        "ENALAPRIL 5MG",
+        "EPINEFRINA 1MG/ML (ADRENALINA)",
+        "ESPIRONOLACTONA 25MG",
+        "FENITOÍNA 100 MG",
+        "FENOBARBITAL 100 MG",
+        "FENOBARBITAL 40 MG/ML - SOL. ORAL GOTAS 20 ML",
+        "FINASTERIDA 5MG (FARM. DISTRITAIS)",
+        "FITOMENADIONA 10MG/ML INJ 1ML (VIT. K)",
+        "FLUCONAZOL 150MG",
+        "FLUOXETINA 20MG",
+        "FUROSEMIDA 40MG",
+        "GLIBENCLAMIDA 5MG",
+        "GLICLAZIDA 30MG LIBERAÇÃO PROLONGADA",
+        "GOMA DE NICOTINA 2MG",
+        "HALOPERIDOL 0,2% - SOL. ORAL GOTAS 20ML",
+        "HALOPERIDOL 1 MG",
+        "HALOPERIDOL 5 MG",
+        "HALOPERIDOL, DECANOATO DE 70,52MG (50MG/ML) - AMPOLA 1ML (IM)",
+        "HEPARINA 5000 UI SUBCUTÂNEA SOL INJ. 0,25 ML",
+        "HIDROCLOROTIAZIDA 25MG",
+        "HIDROXIDO DE ALUMÍNIO+MAGNÉSIO 60+40/ML - SUSP. ORAL 100ML",
+        "IBUPROFENO 100MG/ML FR 20ML",
+        "IBUPROFENO 600MG",
+        "IMIPRAMINA 25 MG",
+        "IPRATRÓPIO, BROMETO DE 0,25 MG/ML - 20 ML",
+        "ISOSSORBIDA 20MG, MONONITRATO",
+        "ISOSSORBIDA 40MG, MONONITRATO",
+        "ISOSSORBIDA, DINITRATO DE 5MG - SUBLINGUAL",
+        "IVERMECTINA 6MG COMPRIMIDO (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 100+25MG BD (BIRRANHURADO) (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 100+25MG HBS (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 200+50 MG (FARM. DISTRITAIS)",
+        "LEVOMEPROMAZINA 100 MG",
+        "LEVOMEPROMAZINA 25 MG",
+        "LEVONORGESTREL+ETINILESTRADIOL 0,15+0,03MG (CICLO 21) C/ 21 CP",
+        "LEVOTIROXINA 100MCG (FARM. DISTRITAIS)",
+        "LEVOTIROXINA 25MCG (FARM. DISTRITAIS)",
+        "LEVOTIROXINA 50MCG (FARM. DISTRITAIS)",
+        "LIDOCAÍNA 2% (SEM VASO), CLORIDRATO FR 20ML",
+        "LIDOCAÍNA 2% - GEL 30G",
+        "LORATADINA 10MG",
+        "LORATADINA 1MG/ML",
+        "LOSARTANA POTÁSSICA 50MG",
+        "MEDROXIPROGESTERONA 150MG/ML AMPOLA 1ML (IM)",
+        "METFORMINA 500MG",
+        "METFORMINA 850MG",
+        "METILDOPA 250MG",
+        "METILFENIDATO 10MG",
+        "METOCLOPRAMIDA 10 MG",
+        "METOCLOPRAMIDA, CLORIDRATO DE 4MG/ML - SOL. ORAL GOTAS 10ML",
+        "METOCLOPRAMIDA, CLORIDRATO DE 5MG/ML - AMPOLA 2ML",
+        "METOPROLOL, SUCCINATO DE 50MG",
+        "METRONIDAZOL 100MG/G - GEL INTRAVAGINAL 50G",
+        "METRONIDAZOL 250 MG",
+        "MICONAZOL 20MG/G - CREME DERMATOLÓGICO 30G",
+        "MICONAZOL 20MG/G - CREME VAGINAL 80G",
+        "MIKANIA GLOMERATA SPRENG (XAROPE DE GUACO)",
+        "MORFINA 30 MG CP",
+        "MORFINA, SULFATO DE 10 MG/ML - AMPOLA 1ML (IM/IV)",
+        "NEOMICINA+BACITRACINA 5MG+250UI - POMADA 10G A 15G",
+        "NICOTINA, 14MG ADESIVO TRASNDÉRMICO",
+        "NICOTINA, 21MG ADESIVO TRASNDÉRMICO",
+        "NICOTINA, 7MG ADESIVO TRASNDÉRMICO",
+        "NIFEDIPINO 10 MG",
+        "NIFEDIPINO 20MG (RETARD)",
+        "NISTATINA 100.000UI 50ML SOL. ORAL",
+        "NITROFURANTOINA 100MG",
+        "NORETISTERONA 0,35MG C/ 35CP",
+        "NORETISTERONA+ESTRADIOL 50+5MG/ML - AMPOLA 1ML (IM)",
+        "OMEPRAZOL 20 MG",
+        "ONDANSETRONA 4MG CP",
+        "OSELTAMIVIR 30MG",
+        "OSELTAMIVIR 45MG",
+        "OSELTAMIVIR 75MG",
+        "PARACETAMOL 200MG/ML SOLUÇÃO ORAL FRASCO DE 15ML",
+        "PARACETAMOL 500 MG",
+        "PERMETRINA 1%",
+        "PERMETRINA 5%",
+        "PREDNISOLONA 3MG/ML FRASCO DE 60ML",
+        "PREDNISONA 20 MG",
+        "PREDNISONA 5 MG",
+        "PROMETAZINA 25 MG",
+        "PROPRANOLOL 40MG",
+        "RETINOL, ACETATO DE+CLORANFENICOL+METIONINA - POMADA OFTÁLMOLOGICA",
+        "RISPERIDONA 1MG",
+        "RISPERIDONA 2MG",
+        "SALBUTAMOL 100MCG/DOSE - AEROSSOL",
+        "SERINGA DESCARTÁVEL 10 ML S/AGULHA",
+        "SERINGA DESCARTÁVEL 20 ML S/AGULHA",
+        "SERINGA DESCARTÁVEL 5 ML S/AGULHA",
+        "SERTRALINA 50MG",
+        "SIMETICONA 75MG/ML FR",
+        "SINVASTATINA 20 MG",
+        "SINVASTATINA 40MG",
+        "SULFADIAZINA DE PRATA 10MG/G (1%) - BIS 50GR",
+        "SULFADIAZINA DE PRATA 10MG/G - POTE 400GR",
+        "SULFAMETOXAZOL+TRIMETOPRIMA 200+40MG/5ML - SOL ORAL 100ML",
+        "SULFAMETOXAZOL+TRIMETOPRIMA 400+80MG",
+        "SULFATO FERROSO 125MG/ML - SOL. ORAL GOTAS 30 ML",
+        "SULFATO FERROSO 40 MG",
+        "TENOFOVIR 300 MG + LAMIVUDINA 300 MG",
+        "TIMOLOL, MALEATO DE 0,5% SOL. OFTALMICA 5ML (FARM. DISTRITAIS)",
+        "TRAMADOL, CLORIDRATO DE 50MG",
+        "TRAMADOL, CLORIDRATO DE 50MG/ML - AMPOLA 1ML (IM/IV)",
+        "VALPROATO DE SÓDIO 250MG/5ML - XAROPE 100 ML",
+        "VARFARINA 5MG (FARM. DISTRITAIS)",
+        "VERAPAMIL 80 MG",
+        "VITAMINA C 100MG/ML SOL INJ. 5 ML",
+        "VITAMINAS DO COMPLEXO B (B3+B5+B6+B2+B1+B12)",
+        "ÁCIDO ACETILSALICÍLICO 100 MG",
+        "ÁCIDO FÓLICO 5 MG",
+        "ÁCIDO VALPRÓICO 250 MG",
+        "ÁCIDO VALPRÓICO 500 MG",
+        "ÓLEO DE GIRASSOL- 100 ML AGE",
+        "ÓLEO MINERAL - SOL. ORAL 100ML",
+        "ÓXIDO DE ZINCO 25% - PASTA D'ÁGUA"
+    ];
+
+    /*
+     * Marcadores administrativos e de embalagem que não fazem parte da
+     * identidade clínica do produto.
+     */
+    const RUIDO_NOME_MEDICAMENTO =
+        /\((?:FARM\.?\s*DISTRITAIS|BIRRANHURADO)\)/g;
+
+    function normalizarNomeMedicamentoCatalogo(valor) {
+        return String(valor || "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toUpperCase()
+            .replace(RUIDO_NOME_MEDICAMENTO, " ")
+            /* "500 MG" e "500MG" são a mesma dose. */
+            .replace(/(\d)\s+(MG|MCG|G|ML|UI|MUI|MEQ|L)\b/g, "$1$2")
+            .replace(/\s*\/\s*/g, "/")
+            .replace(/\s*\+\s*/g, "+")
+            .replace(/[^A-Z0-9+/.,%-]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    /*
+     * Separa "SINVASTATINA 20MG" em princípio ("SINVASTATINA") e primeira
+     * dose ("20MG"). A dose é o que impede casar 20MG com 40MG.
+     */
+    function separarPrincipioEDose(nomeNormalizado) {
+        const dose = nomeNormalizado.match(
+            /\d+(?:[.,]\d+)?\s*(?:MG|MCG|G|ML|UI|MUI|MEQ|%)/
+        );
+        const posicao = nomeNormalizado.search(/\d/);
+
+        return {
+            principio: (
+                posicao >= 0
+                    ? nomeNormalizado.slice(0, posicao)
+                    : nomeNormalizado
+            ).replace(/[\s,+-]+$/, "").trim(),
+            dose: dose ? dose[0].replace(/\s+/g, "") : ""
+        };
+    }
+
+    function distanciaDeEdicao(a, b, limite) {
+        if (Math.abs(a.length - b.length) > limite) {
+            return limite + 1;
+        }
+
+        let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
+
+        for (let i = 1; i <= a.length; i += 1) {
+            const atual = [i];
+            let menor = i;
+
+            for (let j = 1; j <= b.length; j += 1) {
+                const custo = a[i - 1] === b[j - 1] ? 0 : 1;
+                atual[j] = Math.min(
+                    anterior[j] + 1,
+                    atual[j - 1] + 1,
+                    anterior[j - 1] + custo
+                );
+                menor = Math.min(menor, atual[j]);
+            }
+
+            /* Nenhuma célula da linha ficou dentro do limite: pode desistir. */
+            if (menor > limite) {
+                return limite + 1;
+            }
+
+            anterior = atual;
+        }
+
+        return anterior[b.length];
+    }
+
+    function limiteDeErroDeGrafia(texto) {
+        if (texto.length < 5) {
+            return 0;
+        }
+
+        return texto.length < 8 ? 1 : 2;
+    }
+
+    let indiceCatalogoCache = null;
+
+    function obterIndiceCatalogo() {
+        if (indiceCatalogoCache) {
+            return indiceCatalogoCache;
+        }
+
+        indiceCatalogoCache = CATALOGO_MEDICAMENTOS_FORNECIDOS.map(nome => {
+            const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+            return {
+                nome,
+                normalizado,
+                ...separarPrincipioEDose(normalizado)
+            };
+        });
+
+        return indiceCatalogoCache;
+    }
+
+    /*
+     * Devolve a entrada do catálogo correspondente, ou null.
+     *
+     * A dose SEMPRE precisa bater — nunca casa 20MG com 40MG. Erro de grafia
+     * é tolerado no princípio ativo, mas só quando sobra um único candidato:
+     * havendo empate, prefere-se não casar a casar errado. Nome comercial
+     * (ex.: "Miosan") não casa, porque não se parece com o princípio ativo.
+     */
+    function localizarMedicamentoNoCatalogo(nome) {
+        const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+        if (!normalizado || normalizado.length < 3) {
+            return null;
+        }
+
+        const indice = obterIndiceCatalogo();
+        const exato = indice.find(item => item.normalizado === normalizado);
+
+        if (exato) {
+            return { ...exato, confianca: "exata" };
+        }
+
+        const alvo = separarPrincipioEDose(normalizado);
+
+        if (!alvo.principio) {
+            return null;
+        }
+
+        if (alvo.dose) {
+            const mesmaDose = indice.filter(item => item.dose === alvo.dose);
+            const iguais = mesmaDose.filter(
+                item => item.principio === alvo.principio
+            );
+
+            if (iguais.length === 1) {
+                return { ...iguais[0], confianca: "dose_exata" };
+            }
+
+            const limite = limiteDeErroDeGrafia(alvo.principio);
+
+            if (limite > 0) {
+                const proximos = mesmaDose.filter(
+                    item =>
+                        distanciaDeEdicao(
+                            item.principio,
+                            alvo.principio,
+                            limite
+                        ) <= limite
+                );
+
+                if (proximos.length === 1) {
+                    return { ...proximos[0], confianca: "grafia" };
+                }
+            }
+
+            return null;
+        }
+
+        /*
+         * Receita sem dose: só aceita quando o princípio existe uma única
+         * vez no catálogo. "SINVASTATINA" sozinha empata entre 20 e 40 MG,
+         * então fica sem casar de propósito.
+         */
+        const porPrincipio = indice.filter(
+            item => item.principio === alvo.principio
+        );
+
+        return porPrincipio.length === 1
+            ? { ...porPrincipio[0], confianca: "sem_dose" }
+            : null;
+    }
+
+    function contarItensFornecidos(medicamentos) {
+        const encontrados = [];
+
+        for (const medicamento of medicamentos || []) {
+            const item = localizarMedicamentoNoCatalogo(medicamento.nome);
+
+            if (item) {
+                encontrados.push(item.nome);
+            }
+        }
+
+        return [...new Set(encontrados)];
+    }
 
     instalarEstilos();
     instalarEventos();
@@ -239,11 +572,31 @@
             payload.pacienteReferencia || {}
         );
         const receita = payload.receita || {};
-        const medicamentos = Array.isArray(receita.medicamentos)
+        const medicamentosDaReceita = Array.isArray(receita.medicamentos)
             ? receita.medicamentos.filter(
                   item => normalizar(item.situacao) !== "CANCELADO"
               )
             : [];
+
+        /*
+         * Medicamentos que não existem no catálogo de fornecidos ficam fora
+         * da revisão: tentar dispensá-los só produzia "Falha no
+         * preenchimento" (caso do "BUSCOPAM COMPOSTO", nome comercial que o
+         * cadastro do CELK não conhece).
+         *
+         * Eles NÃO somem em silêncio — a lista dos excluídos aparece acima
+         * dos medicamentos. O catálogo cobre apenas o que teve movimento no
+         * período do relatório, então o operador precisa poder conferir.
+         */
+        const medicamentos = [];
+        const medicamentosForaDoCatalogo = [];
+
+        for (const item of medicamentosDaReceita) {
+            (localizarMedicamentoNoCatalogo(item.nome)
+                ? medicamentos
+                : medicamentosForaDoCatalogo
+            ).push(item);
+        }
 
         const fundo = document.createElement("div");
         fundo.id = ID_MODAL;
@@ -368,6 +721,20 @@
                                 + Adicionar medicamento
                             </button>
                         </div>
+
+                        ${
+                            medicamentosForaDoCatalogo.length
+                                ? `<p class="tm-celk-fora-do-catalogo">
+                                       <strong>${medicamentosForaDoCatalogo.length}</strong>
+                                       não consta da lista de fornecidos e ficou de fora:
+                                       ${escapeHtml(
+                                           medicamentosForaDoCatalogo
+                                               .map(item => item.nome)
+                                               .join(" · ")
+                                       )}
+                                   </p>`
+                                : ""
+                        }
 
                         <div class="tm-celk-medicamentos-editor" data-lista-medicamentos>
                             ${medicamentos
@@ -525,10 +892,28 @@
                         );
                     }
 
-                    mostrarAvisoPagina(
-                        `${partes.join(", ")}. Confira os itens e lotes antes de salvar.`,
-                        false
-                    );
+                    /*
+                     * As falhas viram aviso vermelho e nomeiam os itens: o
+                     * preenchimento continua nos demais, mas quem opera
+                     * precisa saber exatamente o que ficou de fora.
+                     */
+                    if (resumo.falhas.length) {
+                        mostrarAvisoPagina(
+                            `${partes.join(", ")}, ` +
+                            `${resumo.falhas.length} com falha: ` +
+                            `${resumo.falhas
+                                .map(falha => falha.nome)
+                                .join(" · ")}. ` +
+                            "Adicione esses itens manualmente e confira o " +
+                            "restante antes de salvar.",
+                            true
+                        );
+                    } else {
+                        mostrarAvisoPagina(
+                            `${partes.join(", ")}. Confira os itens e lotes antes de salvar.`,
+                            false
+                        );
+                    }
                 } catch (erro) {
                     mostrarAvisoPagina(
                         `Falha no preenchimento: ${
@@ -702,6 +1087,25 @@
     function montarLinhaMedicamento(item, indice) {
         const resumo = obterResumoUsoMedicamento(item);
 
+        /*
+         * O nome da receita quase nunca é igual ao do cadastro do CELK
+         * ("ONDANSETRONA 4 MG" x "ONDANSETRONA 4MG CP"), e era isso que
+         * fazia a busca falhar na hora de dispensar. Quando o catálogo de
+         * fornecidos dá uma correspondência confiável — mesma dose e
+         * candidato único — o campo já abre com o nome do cadastro, e a
+         * lista oferece as demais apresentações compatíveis.
+         *
+         * O nome original da receita continua visível abaixo do campo,
+         * para a troca nunca ser silenciosa.
+         */
+        const nomeDaReceita = normalizarEspacos(item.nome || "");
+        const doCatalogo = localizarMedicamentoNoCatalogo(nomeDaReceita);
+        const nomeExibido = doCatalogo ? doCatalogo.nome : nomeDaReceita;
+        const sugestoes = sugerirApresentacoesDoCatalogo(nomeDaReceita);
+        const idSugestoes = `tm-celk-apresentacoes-${indice}`;
+        const foiAjustado =
+            nomeExibido && nomeExibido !== nomeDaReceita;
+
         return `
             <div
                 class="tm-celk-medicamento-linha${
@@ -719,9 +1123,28 @@
                     <input
                         type="text"
                         data-med="nome"
+                        list="${idSugestoes}"
                         placeholder="Nome igual ao cadastro do CELK"
-                        value="${escapeAtributo(item.nome || "")}"
+                        value="${escapeAtributo(nomeExibido)}"
                     >
+                    <datalist id="${idSugestoes}">
+                        ${
+                            sugestoes
+                                .map(
+                                    sugestao =>
+                                        `<option value="${escapeAtributo(sugestao)}"></option>`
+                                )
+                                .join("")
+                        }
+                    </datalist>
+                    ${
+                        foiAjustado
+                            ? `<small
+                                  class="tm-celk-nome-ajustado"
+                                  title="Nome trocado pelo do cadastro do CELK, com a mesma dose."
+                              >receita: ${escapeAtributo(nomeDaReceita)}</small>`
+                            : ""
+                    }
                 </label>
 
                 <div class="tm-celk-uso-compacto">
@@ -792,13 +1215,10 @@
                 ${
                     resumo.ajustado
                         ? `
-                            <p class="tm-celk-limite-ajustado${
-                                resumo.acimaDaReceita
-                                    ? " tm-celk-limite-acima"
-                                    : ""
-                            }">
+                            <p class="tm-celk-limite-ajustado">
                                 Receita: <strong>${escapeHtml(resumo.quantidadeReceita)}</strong>
-                                — ${escapeHtml(descreverAjusteDispensacao(resumo))}.
+                                — convertido para
+                                <strong>${escapeHtml(resumo.quantidade)}</strong> unidade(s).
                             </p>
                         `
                         : ""
@@ -867,168 +1287,49 @@
             }
         }
 
-        return aplicarLimiteDispensacao(item?.nome, {
-            frequencia: frequencia || "01",
-            periodo: periodo || "dia",
+        const convertida = converterQuantidadePrescrita(
+            item?.quantidade,
             quantidade
-        });
-    }
-
-    /*
-     * Converte a quantidade prescrita na quantidade que sai da farmácia
-     * agora: 60 dias de tratamento, arredondados para baixo em cartelas
-     * inteiras, sempre no mínimo uma cartela.
-     */
-    function aplicarLimiteDispensacao(nome, resumo) {
-        const prescrito = Number(resumo.quantidade || 0);
-
-        const semAjuste = {
-            ...resumo,
-            quantidadeReceita: resumo.quantidade,
-            cartela: 0,
-            cartelas: 0,
-            acimaDaReceita: false,
-            ajustado: false
-        };
-
-        if (!prescrito || dispensarConformeReceita(nome)) {
-            return semAjuste;
-        }
-
-        const necessario = calcularNecessarioNoPeriodo(
-            resumo,
-            DIAS_PADRAO_DISPENSACAO
         );
-
-        if (!necessario) {
-            return semAjuste;
-        }
-
-        const cartela = obterTamanhoDaCartela(nome);
-        const alvo = RESPEITAR_QUANTIDADE_DA_RECEITA
-            ? Math.min(necessario, prescrito)
-            : necessario;
-
-        /*
-         * Arredonda para baixo, mas nunca abaixo de uma cartela: não há
-         * como dispensar meia cartela.
-         */
-        const cartelas = Math.max(1, Math.floor(alvo / cartela));
-        const quantidade = cartelas * cartela;
-
-        if (quantidade === prescrito) {
-            return semAjuste;
-        }
 
         return {
-            ...resumo,
-            quantidade: String(quantidade),
-            quantidadeReceita: resumo.quantidade,
-            cartela,
-            cartelas,
-            acimaDaReceita: quantidade > prescrito,
-            ajustado: true
+            frequencia: frequencia || "01",
+            periodo: periodo || "dia",
+            quantidade: convertida,
+            quantidadeReceita: normalizarEspacos(item?.quantidade || ""),
+            /*
+             * Só marca quando a embalagem foi convertida em unidades. A
+             * linha da revisão então mostra de onde veio o número, para a
+             * conversão não passar despercebida.
+             */
+            ajustado: convertida !== quantidade
         };
     }
 
     /*
-     * Quanto o paciente consome na janela de dias informada. Semana e mês
-     * são convertidos usando 7 e 30 dias.
+     * A quantidade dispensada é a prescrita. A única conversão é quando a
+     * receita expressa a quantidade em EMBALAGENS ("1 CAIXA"), porque o
+     * campo do CELK espera unidades — dispensar "1" ali entregaria um
+     * comprimido em vez de uma caixa.
+     *
+     * Qualquer outra unidade (comprimido, cápsula, ou nenhuma) passa
+     * intacta: o número da receita já está em unidades.
      */
-    function calcularNecessarioNoPeriodo(resumo, dias) {
-        const frequencia = Number(resumo.frequencia || 0);
+    function converterQuantidadePrescrita(textoQuantidade, somenteNumeros) {
+        const numero = Number(somenteNumeros || 0);
+        const texto = normalizar(textoQuantidade || "");
 
-        if (!frequencia || !dias) {
-            return 0;
+        if (!numero || !texto) {
+            return somenteNumeros;
         }
 
-        const periodosPorDia =
-            resumo.periodo === "semana"
-                ? 1 / 7
-                : resumo.periodo === "mes"
-                  ? 1 / 30
-                  : 1;
-
-        return Math.max(
-            1,
-            Math.floor(frequencia * dias * periodosPorDia)
-        );
-    }
-
-    function obterTamanhoDaCartela(nome) {
-        const alvo = normalizarChaveLimite(nome);
-
-        if (!alvo) {
-            return 1;
-        }
-
-        let melhorChave = "";
-        let melhorValor = 1;
-
-        for (const [medicamento, tamanho] of Object.entries(CARTELAS)) {
-            const chave = normalizarChaveLimite(medicamento);
-
-            if (!chave || !alvo.includes(chave)) {
-                continue;
-            }
-
-            /*
-             * A entrada mais específica vence: "LEVOTIROXINA 100MCG"
-             * sobrepõe "LEVOTIROXINA".
-             */
-            if (chave.length > melhorChave.length) {
-                melhorChave = chave;
-                melhorValor = Number(tamanho) || 1;
+        for (const embalagem of UNIDADES_DE_EMBALAGEM) {
+            if (embalagem.expressao.test(texto)) {
+                return String(numero * embalagem.fator);
             }
         }
 
-        return melhorValor;
-    }
-
-    function descreverAjusteDispensacao(resumo) {
-        const partes = [];
-
-        if (resumo.cartela > 1) {
-            partes.push(
-                `${resumo.cartelas} cartela${
-                    resumo.cartelas > 1 ? "s" : ""
-                } de ${resumo.cartela}`
-            );
-        } else {
-            partes.push(`${DIAS_PADRAO_DISPENSACAO} dias`);
-        }
-
-        if (resumo.acimaDaReceita) {
-            partes.push("acima do prescrito");
-        }
-
-        return partes.join(", ");
-    }
-
-    function dispensarConformeReceita(nome) {
-        const alvo = normalizarChaveLimite(nome);
-
-        if (!alvo) {
-            return false;
-        }
-
-        return DISPENSAR_CONFORME_RECEITA.some(medicamento => {
-            const chave = normalizarChaveLimite(medicamento);
-            return chave && alvo.includes(chave);
-        });
-    }
-
-    /*
-     * Torna a busca tolerante à formatação: "25 MCG" e "25MCG" viram a
-     * mesma coisa, assim como "5 MG / ML" e "5MG/ML".
-     */
-    function normalizarChaveLimite(valor) {
-        return normalizar(valor)
-            .replace(/(\d)\s+(MG|MCG|G|ML|UI|MUI|MEQ)\b/g, "$1$2")
-            .replace(/\s*\/\s*/g, "/")
-            .replace(/\s*\+\s*/g, " + ")
-            .replace(/\s+/g, " ")
-            .trim();
+        return somenteNumeros;
     }
 
     function interpretarPosologiaResumida(posologia) {
@@ -1433,7 +1734,8 @@
         const resumo = {
             adicionados: [],
             ignoradosSemEstoque: [],
-            ignoradosJaDispensados: []
+            ignoradosJaDispensados: [],
+            falhas: []
         };
 
         for (
@@ -1468,10 +1770,39 @@
                 false
             );
 
-            const resultado =
-                await adicionarMedicamentoAoFormulario(
-                    medicamento
+            /*
+             * A falha de um item não pode derrubar os demais: antes, o
+             * primeiro erro abortava a receita inteira e obrigava a refazer
+             * tudo. Agora o item problemático é anotado e o preenchimento
+             * segue — o resumo final lista o que não entrou.
+             */
+            let resultado;
+
+            try {
+                resultado =
+                    await adicionarMedicamentoAoFormulario(
+                        medicamento
+                    );
+            } catch (erro) {
+                resumo.falhas.push({
+                    nome: medicamento.nome,
+                    erro: erro?.message || String(erro)
+                });
+
+                mostrarStatusEditor(
+                    fundo,
+                    `Falhou e foi pulado: ${medicamento.nome}`,
+                    false
                 );
+                console.warn(
+                    "[CELK Preenchimento] Item pulado:",
+                    medicamento.nome,
+                    erro
+                );
+
+                await recuperarDeFalhaDeItem();
+                continue;
+            }
 
             if (resultado?.ignoradoSemEstoque) {
                 resumo.ignoradosSemEstoque.push({
@@ -1521,6 +1852,12 @@
         if (resumo.ignoradosJaDispensados.length) {
             partesResumo.push(
                 `${resumo.ignoradosJaDispensados.length} já dispensado(s)`
+            );
+        }
+
+        if (resumo.falhas.length) {
+            partesResumo.push(
+                `${resumo.falhas.length} com falha`
             );
         }
 
@@ -2132,6 +2469,38 @@
         return "0";
     }
 
+    /*
+     * Depois de um item falhar, o modal "Item a dispensar" pode ter ficado
+     * aberto no meio do caminho. Sem fechá-lo, o próximo medicamento cairia
+     * no modal errado e falharia em cadeia. Fecha pelo X do cabeçalho, que é
+     * o único controle presente em qualquer etapa do modal.
+     */
+    async function recuperarDeFalhaDeItem() {
+        const campo = document.querySelector(
+            SELETOR_MODAL_QUANTIDADE_PRESCRITA
+        );
+
+        if (!campo || campo.offsetParent === null) {
+            return;
+        }
+
+        const janela = campo.closest(".w_content_1, .w_content_2, .w_right") ||
+            document;
+        const fechar = janela.querySelector("a.w_close");
+
+        if (fechar) {
+            fechar.click();
+        }
+
+        await aguardarCondicao(() => {
+            const atual = document.querySelector(
+                SELETOR_MODAL_QUANTIDADE_PRESCRITA
+            );
+
+            return !atual || atual.offsetParent === null;
+        }, 3000);
+    }
+
     async function aguardarFechamentoModalItem(limiteMs) {
         const fechou = await aguardarCondicao(() => {
             const campo = document.querySelector(
@@ -2254,14 +2623,15 @@
 
         if (opcoes.ehMedicamento) {
             throw new Error(
-                `Nenhuma apresentação exata foi encontrada para ${descricao}: ` +
-                `${texto}.` +
+                `Nenhuma apresentação com o mesmo princípio ativo e a mesma ` +
+                `concentração foi encontrada para ${descricao}: ${texto}.` +
                 (
                     resultados.length
                         ? ` Opções retornadas: ${resultados.join(" | ")}.`
                         : ""
                 ) +
-                " Edite o medicamento para ficar igual ao cadastro do CELK."
+                " Abra o campo do medicamento na revisão e escolha a " +
+                "apresentação na lista."
             );
         }
 
@@ -2379,8 +2749,20 @@
             .replace(/\s+/g, " ")
             .trim();
 
+        /*
+         * Se o nome da receita corresponder a um item do catálogo — mesmo
+         * com erro de grafia — o nome oficial entra como PRIMEIRO termo de
+         * busca. É o que faz "SIVASTATINA 20MG" encontrar o produto no
+         * autocomplete do CELK. O nome original continua na lista como
+         * alternativa, então nada é perdido se o casamento estiver errado.
+         *
+         * O casamento exige dose idêntica e candidato único; veja
+         * localizarMedicamentoNoCatalogo.
+         */
+        const doCatalogo = localizarMedicamentoNoCatalogo(original);
+
         return [...new Set(
-            [compacto, original]
+            [doCatalogo?.nome, compacto, original]
                 .map(normalizarEspacos)
                 .filter(Boolean)
         )];
@@ -2505,9 +2887,20 @@
             )
         ].find(item => {
             if (opcoes.ehMedicamento) {
-                return medicamentoEquivalente(
-                    item.textContent,
-                    texto
+                /*
+                 * O token confirmado carrega o nome do CADASTRO, que pode ter
+                 * tokens extras em relação ao da receita. Exigir equivalência
+                 * estrita aqui faria a seleção correta ser dada como falha.
+                 */
+                return (
+                    medicamentoEquivalente(
+                        item.textContent,
+                        texto
+                    ) ||
+                    apresentacaoCompativel(
+                        item.textContent,
+                        texto
+                    )
                 );
             }
 
@@ -2611,43 +3004,86 @@
             return exatoComForma;
         }
 
-        const equivalentes = ativos.filter(item =>
+        let equivalentes = ativos.filter(item =>
             medicamentoEquivalente(
                 item.textContent,
                 textoReceita
             )
         );
 
-        if (equivalentes.length === 1) {
-            return equivalentes[0];
+        /*
+         * Nenhuma coincidência estrita: o cadastro do CELK provavelmente traz
+         * tokens que a receita não tem ("CP", "SUBLINGUAL"). Cai para a
+         * compatibilidade por princípio ativo + concentração.
+         */
+        if (!equivalentes.length) {
+            equivalentes = ativos.filter(item =>
+                apresentacaoCompativel(
+                    item.textContent,
+                    textoReceita
+                )
+            );
         }
 
-        if (equivalentes.length > 1) {
-            const apresentacoes = [
-                ...new Set(
-                    equivalentes.map(item =>
-                        normalizarEspacos(
-                            extrairNomeProdutoDoResultado(
-                                item.textContent
-                            )
+        if (!equivalentes.length) {
+            return null;
+        }
+
+        /*
+         * Apresentações zeradas não podem ser dispensadas — costumam ser
+         * cadastros antigos mantidos por histórico. Havendo qualquer opção
+         * com saldo, ela decide sozinha e o empate desaparece.
+         */
+        const comSaldo = equivalentes.filter(
+            item =>
+                !extrairSituacaoEstoqueDoResultado(
+                    item.textContent
+                ).semEstoque
+        );
+        const finalistas = comSaldo.length ? comSaldo : equivalentes;
+
+        if (finalistas.length === 1) {
+            return finalistas[0];
+        }
+
+        /*
+         * Ainda empatado: prefere quem consta do catálogo de fornecidos.
+         */
+        const noCatalogo = finalistas.filter(item =>
+            Boolean(
+                localizarMedicamentoNoCatalogo(
+                    extrairNomeProdutoDoResultado(item.textContent)
+                )
+            )
+        );
+        const restantes = noCatalogo.length ? noCatalogo : finalistas;
+
+        if (restantes.length === 1) {
+            return restantes[0];
+        }
+
+        const apresentacoes = [
+            ...new Set(
+                restantes.map(item =>
+                    normalizarEspacos(
+                        extrairNomeProdutoDoResultado(
+                            item.textContent
                         )
                     )
                 )
-            ];
+            )
+        ];
 
-            if (apresentacoes.length > 1) {
-                throw new Error(
-                    `Há mais de uma apresentação para “${textoReceita}”: ` +
-                    `${apresentacoes.join(" | ")}. ` +
-                    "Informe a forma farmacêutica no nome do medicamento " +
-                    "e refaça o preenchimento."
-                );
-            }
-
-            return equivalentes[0];
+        if (apresentacoes.length > 1) {
+            throw new Error(
+                `Há mais de uma apresentação com saldo para “${textoReceita}”: ` +
+                `${apresentacoes.join(" | ")}. ` +
+                "Escolha a apresentação no campo do medicamento " +
+                "e refaça o preenchimento."
+            );
         }
 
-        return null;
+        return restantes[0];
     }
 
     function obterApresentacoesVisiveisAutocomplete() {
@@ -2835,6 +3271,96 @@
                 valorReceita
             )
         );
+    }
+
+    /*
+     * medicamentoEquivalente exige igualdade integral depois de remover UMA
+     * forma farmacêutica final. Isso reprova cadastros do CELK que carregam
+     * tokens extras no meio ou no fim do nome:
+     *
+     *   receita:  ONDANSETRONA 4 MG
+     *   cadastro: ONDANSETRONA 4MG CP COMPRIMIDO(S)
+     *   cadastro: ONDANSETRONA 4 MG COMPRIMIDO COMPRIMIDO(S) SUBLINGUAL
+     *
+     * Aqui a exigência é outra, e mais direta: princípio ativo idêntico e
+     * concentração idêntica. O resto do nome é do cadastro, não da receita.
+     *
+     * A dose NUNCA é ignorada — se a receita informa a concentração, ela tem
+     * de bater. Dispensar 4 MG no lugar de 8 MG seria erro clínico.
+     */
+    function apresentacaoCompativel(valorResultado, valorReceita) {
+        const doResultado = separarPrincipioEDose(
+            normalizarNomeMedicamentoCatalogo(
+                extrairNomeProdutoDoResultado(valorResultado)
+            )
+        );
+        const daReceita = separarPrincipioEDose(
+            normalizarNomeMedicamentoCatalogo(valorReceita)
+        );
+
+        if (
+            !doResultado.principio ||
+            !daReceita.principio ||
+            doResultado.principio !== daReceita.principio
+        ) {
+            return false;
+        }
+
+        return daReceita.dose
+            ? doResultado.dose === daReceita.dose
+            : true;
+    }
+
+    /*
+     * Apresentações do catálogo de fornecidos compatíveis com o nome da
+     * receita, da mais para a menos provável. Alimenta a lista de sugestões
+     * do campo de medicamento na janela de revisão.
+     */
+    function sugerirApresentacoesDoCatalogo(nome) {
+        const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+        if (!normalizado) {
+            return [];
+        }
+
+        const alvo = separarPrincipioEDose(normalizado);
+
+        if (!alvo.principio) {
+            return [];
+        }
+
+        const limite = limiteDeErroDeGrafia(alvo.principio);
+
+        const pontuar = item => {
+            const mesmoPrincipio = item.principio === alvo.principio;
+            const parecido =
+                !mesmoPrincipio &&
+                limite > 0 &&
+                distanciaDeEdicao(
+                    item.principio,
+                    alvo.principio,
+                    limite
+                ) <= limite;
+
+            if (!mesmoPrincipio && !parecido) {
+                return -1;
+            }
+
+            /* Mesma dose vale mais do que só o mesmo princípio. */
+            const mesmaDose = Boolean(alvo.dose) && item.dose === alvo.dose;
+
+            return (mesmoPrincipio ? 2 : 0) + (mesmaDose ? 4 : 0);
+        };
+
+        return obterIndiceCatalogo()
+            .map(item => ({ item, pontos: pontuar(item) }))
+            .filter(entrada => entrada.pontos >= 0)
+            .sort(
+                (a, b) =>
+                    b.pontos - a.pontos ||
+                    a.item.nome.localeCompare(b.item.nome)
+            )
+            .map(entrada => entrada.item.nome);
     }
 
     function normalizarAutocomplete(valor) {
@@ -3470,6 +3996,29 @@
                 text-overflow: ellipsis;
             }
 
+            .tm-celk-fora-do-catalogo {
+                margin: 0 0 8px;
+                padding: 6px 9px;
+                border: 1px solid #e0c07a;
+                border-left: 3px solid #c8901f;
+                border-radius: 3px;
+                background: #fdf6e6;
+                color: #6b4c07;
+                font-size: 11px;
+                line-height: 1.35;
+            }
+
+            .tm-celk-nome-ajustado {
+                display: block;
+                margin-top: 2px;
+                overflow: hidden;
+                color: #7a5200;
+                font-size: 10px;
+                line-height: 1.2;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
             .tm-celk-uso-compacto {
                 display: grid;
                 grid-template-columns: 52px 76px 68px;
@@ -3517,13 +4066,6 @@
                 line-height: 1.25;
             }
 
-            /* Passou do que o médico prescreveu: exige conferência. */
-            .tm-celk-limite-acima {
-                border-color: #e8a33d;
-                background: #fdefd7;
-                color: #8a4b00 !important;
-                font-weight: 700;
-            }
 
             .tm-celk-medicamento-bloqueado {
                 grid-column: 2 / -1;
