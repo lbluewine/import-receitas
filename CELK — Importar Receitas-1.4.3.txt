@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CELK — Importar Receitas
 // @namespace    celk.receitas.prontuario
-// @version      1.5.0
+// @version      1.9.0
 // @description  Consulta o histórico em segundo plano, marca medicamentos já dispensados e fecha o modal automaticamente.
 // @match        https://criciuma.celk.com.br/materiais/dispensacao/*
 // @match        https://criciuma.celk.com.br/gem/page*
@@ -100,9 +100,432 @@
     });
 
     const INTERVALO_PROGRESSO_MS = 1000;
+    const INTERVALO_SONDAGEM_CONDICAO_MS = 60;
+
+    /*
+     * Vias de administração que o CELK imprime à DIREITA do nome, na mesma
+     * linha visual. São o marcador que identifica a linha do medicamento
+     * nesse formato — nele a quantidade não fica no fim da linha.
+     *
+     * IMPORTANTE: precisa ficar aqui, ANTES dos "return" antecipados logo
+     * abaixo. Funções sobem por hoisting, "const" não — declarada lá em
+     * baixo, junto do parser que a usa, o contexto do iframe auxiliar
+     * retornava antes de inicializá-la e todo PDF morria com
+     * "Cannot access ... before initialization".
+     */
+    const VIA_ADMINISTRACAO_NO_FIM =
+        /\s+(?:ORAL|SUBLINGUAL|T[OÓ]PIC[OA]|NASAL|OFT[AÁ]LMIC[OA]|OTOL[OÓ]GIC[OA]|AURICULAR|RETAL|VAGINAL|INAL[AÁ]T[OÓ]RI[OA]|INTRAMUSCULAR|INTRAVENOS[OA]|ENDOVENOS[OA]|SUBCUT[AÂ]NE[OA]|INTRADÉRMIC[OA]|INTRADERMIC[OA]|TRANSD[EÉ]RMIC[OA]|IRRIGA[CÇ][AÃ]O)\s*$/i;
+
+    /* ------------------------------------------------------------------ */
+    /* CATÁLOGO DE MEDICAMENTOS FORNECIDOS                                */
+    /* ------------------------------------------------------------------ */
+
+    /*
+     * Origem: "Relatório de Giro de Estoque" — FARMACIA DISTRITAL BOA VISTA,
+     * período de 01/07/2026 a 31/07/2026. 180 itens, copiados literalmente do
+     * relatório para que uma reexportação futura seja fácil de comparar.
+     *
+     * PARA ATUALIZAR: exporte o relatório novamente e substitua a lista
+     * inteira. Este bloco é IDÊNTICO nos dois userscripts (Importar Receitas
+     * e Preencher Dispensação) — ao mexer em um, replique no outro.
+     *
+     * LIMITE CONHECIDO: o relatório traz o que teve movimento no período. Um
+     * medicamento fornecido, porém parado no mês, não aparece aqui. É por
+     * isso que o painel apenas OCULTA (com contador para revelar) as receitas
+     * sem item do catálogo, em vez de descartá-las.
+     */
+    const CATALOGO_MEDICAMENTOS_FORNECIDOS = [
+        "ACETILCISTEINA 600MG/ENV 5GR (FARM. DISTRITAIS)",
+        "ACICLOVIR 200MG (FARM. DISTRITAIS)",
+        "ACICLOVIR 50MG/G",
+        "ACIDO FOLICO 0,2 MG/ML FRASCO DE 30 ML",
+        "ALBENDAZOL 400MG",
+        "ALBENDAZOL 40MG/ML FRASCO DE 10ML",
+        "ALOPURINOL 100 MG",
+        "AMIODARONA 200MG",
+        "AMITRIPTILINA 25 MG",
+        "AMOXICILINA 250MG/5ML - SUSP. ORAL 60 ML",
+        "AMOXICILINA 500 MG",
+        "AMOXICILINA+CLAVULANATO DE POTÁSSIO 250+62,5MG/5ML - SUSP. ORAL 75ML",
+        "AMOXICILINA+CLAVULANATO DE POTÁSSIO 500+125MG",
+        "ANLODIPINO 5MG",
+        "ATENOLOL 50MG",
+        "AZITROMICINA 200MG/5ML",
+        "AZITROMICINA 500MG",
+        "BENZILPENICILINA BENZATINA 1.200.000UI - PÓ P/ SUSP. INJETÁVEL",
+        "BENZILPENICILINA BENZATINA 600.000UI - PÓ P/ SUSP. INJETÁVEL",
+        "BENZILPENICILINA PROCAINA + BENZILPENICILINA POTASSICA 400.000 UI - PÓ P/ SUSP. INJETÁVEL",
+        "BETAMETASONA (DIPROPIONATO 5MG + FOSFATO DISSÓDICO 2MG) SOL INJ 1ML",
+        "BIPERIDENO 2 MG",
+        "BUPROPIONA 150MG",
+        "CALCIO + COLECALCIFEROL (VITAMINA D) 500MG+400UI (FARM. DISTRITAIS)",
+        "CAPTOPRIL 25MG",
+        "CARBAMAZEPINA 2% - SUSP. ORAL 100 ML",
+        "CARBAMAZEPINA 200 MG",
+        "CARBONATO DE CALCIO 1250MG (EQUIVALENTE 500MG CALCIO ELEMENTAR)",
+        "CARBONATO DE LITIO DE 300MG",
+        "CARVEDILOL 12,5MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 25MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 3,125MG (FARM. DISTRITAIS)",
+        "CARVEDILOL 6,25MG (FARM. DISTRITAIS)",
+        "CEFALEXINA 250MG/5ML -SUSP. ORAL 60 ML",
+        "CEFALEXINA 500 MG",
+        "CEFTRIAXONA 1GR - PÓ P/SOL. INJETÁVEL IM (INTRAMUSCULAR)",
+        "CEFTRIAXONA 500MG- PÓ P/SOL. INJETÁVEL IM (INTRAMUSCULAR)",
+        "CIMETIDINA, 150MG/ML - AMPOLA 2ML",
+        "CINARIZINA 75 MG",
+        "CIPROFLOXACINO 500MG",
+        "CLARITROMICINA 500MG",
+        "CLONAZEPAM 2,5MG/ML - SOL. ORAL 20ML (1 GOTA = 0,1 MG)",
+        "CLONAZEPAM 2MG",
+        "CLOPIDOGREL 75MG (FARM. DISTRITAIS)",
+        "CLORPROMAZINA 100 MG",
+        "CLORPROMAZINA 25 MG",
+        "CLORPROMAZINA 4% - SOL. ORAL GOTAS 20 ML",
+        "COLAGENASE 0,6 A 1,2U/G- 30G POMADA",
+        "DEXAMETASONA 4MG (FARM. DISTRITAIS)",
+        "DEXAMETASONA, ACETATO DE 1MG/G (0,1%) - CREME 10 G",
+        "DEXAMETASONA, FOSFATO DISSODICO 4MG/ML INJ. 2,5ML",
+        "DIAZEPAM 10MG",
+        "DIAZEPAM 5 MG",
+        "DICLOFENACO DE SÓDIO 50 MG",
+        "DICLOFENACO SODICO 25MG/ML INJ. 3ML",
+        "DIGOXINA 0,25MG",
+        "DIPIRONA 500 MG",
+        "DIPIRONA 500MG/ML - SOL. ORAL GOTAS 10 ML",
+        "DIPIRONA SÓDICA 500MG/ML AMPOLA DE 2ML",
+        "DIPIRONA SÓDICA+BROMETO DE N BUTIL ESCOPOLAMINA SOL INJ 5 ML",
+        "DOLUTEGRAVIR 50 MG",
+        "DOXAZOSINA 2MG (FARM. DISTRITAIS)",
+        "ENALAPRIL 10MG",
+        "ENALAPRIL 20MG",
+        "ENALAPRIL 5MG",
+        "EPINEFRINA 1MG/ML (ADRENALINA)",
+        "ESPIRONOLACTONA 25MG",
+        "FENITOÍNA 100 MG",
+        "FENOBARBITAL 100 MG",
+        "FENOBARBITAL 40 MG/ML - SOL. ORAL GOTAS 20 ML",
+        "FINASTERIDA 5MG (FARM. DISTRITAIS)",
+        "FITOMENADIONA 10MG/ML INJ 1ML (VIT. K)",
+        "FLUCONAZOL 150MG",
+        "FLUOXETINA 20MG",
+        "FUROSEMIDA 40MG",
+        "GLIBENCLAMIDA 5MG",
+        "GLICLAZIDA 30MG LIBERAÇÃO PROLONGADA",
+        "GOMA DE NICOTINA 2MG",
+        "HALOPERIDOL 0,2% - SOL. ORAL GOTAS 20ML",
+        "HALOPERIDOL 1 MG",
+        "HALOPERIDOL 5 MG",
+        "HALOPERIDOL, DECANOATO DE 70,52MG (50MG/ML) - AMPOLA 1ML (IM)",
+        "HEPARINA 5000 UI SUBCUTÂNEA SOL INJ. 0,25 ML",
+        "HIDROCLOROTIAZIDA 25MG",
+        "HIDROXIDO DE ALUMÍNIO+MAGNÉSIO 60+40/ML - SUSP. ORAL 100ML",
+        "IBUPROFENO 100MG/ML FR 20ML",
+        "IBUPROFENO 600MG",
+        "IMIPRAMINA 25 MG",
+        "IPRATRÓPIO, BROMETO DE 0,25 MG/ML - 20 ML",
+        "ISOSSORBIDA 20MG, MONONITRATO",
+        "ISOSSORBIDA 40MG, MONONITRATO",
+        "ISOSSORBIDA, DINITRATO DE 5MG - SUBLINGUAL",
+        "IVERMECTINA 6MG COMPRIMIDO (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 100+25MG BD (BIRRANHURADO) (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 100+25MG HBS (FARM. DISTRITAIS)",
+        "LEVODOPA+BENSERAZIDA 200+50 MG (FARM. DISTRITAIS)",
+        "LEVOMEPROMAZINA 100 MG",
+        "LEVOMEPROMAZINA 25 MG",
+        "LEVONORGESTREL+ETINILESTRADIOL 0,15+0,03MG (CICLO 21) C/ 21 CP",
+        "LEVOTIROXINA 100MCG (FARM. DISTRITAIS)",
+        "LEVOTIROXINA 25MCG (FARM. DISTRITAIS)",
+        "LEVOTIROXINA 50MCG (FARM. DISTRITAIS)",
+        "LIDOCAÍNA 2% (SEM VASO), CLORIDRATO FR 20ML",
+        "LIDOCAÍNA 2% - GEL 30G",
+        "LORATADINA 10MG",
+        "LORATADINA 1MG/ML",
+        "LOSARTANA POTÁSSICA 50MG",
+        "MEDROXIPROGESTERONA 150MG/ML AMPOLA 1ML (IM)",
+        "METFORMINA 500MG",
+        "METFORMINA 850MG",
+        "METILDOPA 250MG",
+        "METILFENIDATO 10MG",
+        "METOCLOPRAMIDA 10 MG",
+        "METOCLOPRAMIDA, CLORIDRATO DE 4MG/ML - SOL. ORAL GOTAS 10ML",
+        "METOCLOPRAMIDA, CLORIDRATO DE 5MG/ML - AMPOLA 2ML",
+        "METOPROLOL, SUCCINATO DE 50MG",
+        "METRONIDAZOL 100MG/G - GEL INTRAVAGINAL 50G",
+        "METRONIDAZOL 250 MG",
+        "MICONAZOL 20MG/G - CREME DERMATOLÓGICO 30G",
+        "MICONAZOL 20MG/G - CREME VAGINAL 80G",
+        "MIKANIA GLOMERATA SPRENG (XAROPE DE GUACO)",
+        "MORFINA 30 MG CP",
+        "MORFINA, SULFATO DE 10 MG/ML - AMPOLA 1ML (IM/IV)",
+        "NEOMICINA+BACITRACINA 5MG+250UI - POMADA 10G A 15G",
+        "NICOTINA, 14MG ADESIVO TRASNDÉRMICO",
+        "NICOTINA, 21MG ADESIVO TRASNDÉRMICO",
+        "NICOTINA, 7MG ADESIVO TRASNDÉRMICO",
+        "NIFEDIPINO 10 MG",
+        "NIFEDIPINO 20MG (RETARD)",
+        "NISTATINA 100.000UI 50ML SOL. ORAL",
+        "NITROFURANTOINA 100MG",
+        "NORETISTERONA 0,35MG C/ 35CP",
+        "NORETISTERONA+ESTRADIOL 50+5MG/ML - AMPOLA 1ML (IM)",
+        "OMEPRAZOL 20 MG",
+        "ONDANSETRONA 4MG CP",
+        "OSELTAMIVIR 30MG",
+        "OSELTAMIVIR 45MG",
+        "OSELTAMIVIR 75MG",
+        "PARACETAMOL 200MG/ML SOLUÇÃO ORAL FRASCO DE 15ML",
+        "PARACETAMOL 500 MG",
+        "PERMETRINA 1%",
+        "PERMETRINA 5%",
+        "PREDNISOLONA 3MG/ML FRASCO DE 60ML",
+        "PREDNISONA 20 MG",
+        "PREDNISONA 5 MG",
+        "PROMETAZINA 25 MG",
+        "PROPRANOLOL 40MG",
+        "RETINOL, ACETATO DE+CLORANFENICOL+METIONINA - POMADA OFTÁLMOLOGICA",
+        "RISPERIDONA 1MG",
+        "RISPERIDONA 2MG",
+        "SALBUTAMOL 100MCG/DOSE - AEROSSOL",
+        "SERINGA DESCARTÁVEL 10 ML S/AGULHA",
+        "SERINGA DESCARTÁVEL 20 ML S/AGULHA",
+        "SERINGA DESCARTÁVEL 5 ML S/AGULHA",
+        "SERTRALINA 50MG",
+        "SIMETICONA 75MG/ML FR",
+        "SINVASTATINA 20 MG",
+        "SINVASTATINA 40MG",
+        "SULFADIAZINA DE PRATA 10MG/G (1%) - BIS 50GR",
+        "SULFADIAZINA DE PRATA 10MG/G - POTE 400GR",
+        "SULFAMETOXAZOL+TRIMETOPRIMA 200+40MG/5ML - SOL ORAL 100ML",
+        "SULFAMETOXAZOL+TRIMETOPRIMA 400+80MG",
+        "SULFATO FERROSO 125MG/ML - SOL. ORAL GOTAS 30 ML",
+        "SULFATO FERROSO 40 MG",
+        "TENOFOVIR 300 MG + LAMIVUDINA 300 MG",
+        "TIMOLOL, MALEATO DE 0,5% SOL. OFTALMICA 5ML (FARM. DISTRITAIS)",
+        "TRAMADOL, CLORIDRATO DE 50MG",
+        "TRAMADOL, CLORIDRATO DE 50MG/ML - AMPOLA 1ML (IM/IV)",
+        "VALPROATO DE SÓDIO 250MG/5ML - XAROPE 100 ML",
+        "VARFARINA 5MG (FARM. DISTRITAIS)",
+        "VERAPAMIL 80 MG",
+        "VITAMINA C 100MG/ML SOL INJ. 5 ML",
+        "VITAMINAS DO COMPLEXO B (B3+B5+B6+B2+B1+B12)",
+        "ÁCIDO ACETILSALICÍLICO 100 MG",
+        "ÁCIDO FÓLICO 5 MG",
+        "ÁCIDO VALPRÓICO 250 MG",
+        "ÁCIDO VALPRÓICO 500 MG",
+        "ÓLEO DE GIRASSOL- 100 ML AGE",
+        "ÓLEO MINERAL - SOL. ORAL 100ML",
+        "ÓXIDO DE ZINCO 25% - PASTA D'ÁGUA"
+    ];
+
+    /*
+     * Marcadores administrativos e de embalagem que não fazem parte da
+     * identidade clínica do produto.
+     */
+    const RUIDO_NOME_MEDICAMENTO =
+        /\((?:FARM\.?\s*DISTRITAIS|BIRRANHURADO)\)/g;
+
+    function normalizarNomeMedicamentoCatalogo(valor) {
+        return String(valor || "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toUpperCase()
+            .replace(RUIDO_NOME_MEDICAMENTO, " ")
+            /* "500 MG" e "500MG" são a mesma dose. */
+            .replace(/(\d)\s+(MG|MCG|G|ML|UI|MUI|MEQ|L)\b/g, "$1$2")
+            .replace(/\s*\/\s*/g, "/")
+            .replace(/\s*\+\s*/g, "+")
+            .replace(/[^A-Z0-9+/.,%-]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    /*
+     * Separa "SINVASTATINA 20MG" em princípio ("SINVASTATINA") e primeira
+     * dose ("20MG"). A dose é o que impede casar 20MG com 40MG.
+     */
+    function separarPrincipioEDose(nomeNormalizado) {
+        const dose = nomeNormalizado.match(
+            /\d+(?:[.,]\d+)?\s*(?:MG|MCG|G|ML|UI|MUI|MEQ|%)/
+        );
+        const posicao = nomeNormalizado.search(/\d/);
+
+        return {
+            principio: (
+                posicao >= 0
+                    ? nomeNormalizado.slice(0, posicao)
+                    : nomeNormalizado
+            ).replace(/[\s,+-]+$/, "").trim(),
+            dose: dose ? dose[0].replace(/\s+/g, "") : ""
+        };
+    }
+
+    function distanciaDeEdicao(a, b, limite) {
+        if (Math.abs(a.length - b.length) > limite) {
+            return limite + 1;
+        }
+
+        let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
+
+        for (let i = 1; i <= a.length; i += 1) {
+            const atual = [i];
+            let menor = i;
+
+            for (let j = 1; j <= b.length; j += 1) {
+                const custo = a[i - 1] === b[j - 1] ? 0 : 1;
+                atual[j] = Math.min(
+                    anterior[j] + 1,
+                    atual[j - 1] + 1,
+                    anterior[j - 1] + custo
+                );
+                menor = Math.min(menor, atual[j]);
+            }
+
+            /* Nenhuma célula da linha ficou dentro do limite: pode desistir. */
+            if (menor > limite) {
+                return limite + 1;
+            }
+
+            anterior = atual;
+        }
+
+        return anterior[b.length];
+    }
+
+    function limiteDeErroDeGrafia(texto) {
+        if (texto.length < 5) {
+            return 0;
+        }
+
+        return texto.length < 8 ? 1 : 2;
+    }
+
+    let indiceCatalogoCache = null;
+
+    function obterIndiceCatalogo() {
+        if (indiceCatalogoCache) {
+            return indiceCatalogoCache;
+        }
+
+        indiceCatalogoCache = CATALOGO_MEDICAMENTOS_FORNECIDOS.map(nome => {
+            const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+            return {
+                nome,
+                normalizado,
+                ...separarPrincipioEDose(normalizado)
+            };
+        });
+
+        return indiceCatalogoCache;
+    }
+
+    /*
+     * Devolve a entrada do catálogo correspondente, ou null.
+     *
+     * A dose SEMPRE precisa bater — nunca casa 20MG com 40MG. Erro de grafia
+     * é tolerado no princípio ativo, mas só quando sobra um único candidato:
+     * havendo empate, prefere-se não casar a casar errado. Nome comercial
+     * (ex.: "Miosan") não casa, porque não se parece com o princípio ativo.
+     */
+    function localizarMedicamentoNoCatalogo(nome) {
+        const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+        if (!normalizado || normalizado.length < 3) {
+            return null;
+        }
+
+        const indice = obterIndiceCatalogo();
+        const exato = indice.find(item => item.normalizado === normalizado);
+
+        if (exato) {
+            return { ...exato, confianca: "exata" };
+        }
+
+        const alvo = separarPrincipioEDose(normalizado);
+
+        if (!alvo.principio) {
+            return null;
+        }
+
+        if (alvo.dose) {
+            const mesmaDose = indice.filter(item => item.dose === alvo.dose);
+            const iguais = mesmaDose.filter(
+                item => item.principio === alvo.principio
+            );
+
+            if (iguais.length === 1) {
+                return { ...iguais[0], confianca: "dose_exata" };
+            }
+
+            const limite = limiteDeErroDeGrafia(alvo.principio);
+
+            if (limite > 0) {
+                const proximos = mesmaDose.filter(
+                    item =>
+                        distanciaDeEdicao(
+                            item.principio,
+                            alvo.principio,
+                            limite
+                        ) <= limite
+                );
+
+                if (proximos.length === 1) {
+                    return { ...proximos[0], confianca: "grafia" };
+                }
+            }
+
+            return null;
+        }
+
+        /*
+         * Receita sem dose: só aceita quando o princípio existe uma única
+         * vez no catálogo. "SINVASTATINA" sozinha empata entre 20 e 40 MG,
+         * então fica sem casar de propósito.
+         */
+        const porPrincipio = indice.filter(
+            item => item.principio === alvo.principio
+        );
+
+        return porPrincipio.length === 1
+            ? { ...porPrincipio[0], confianca: "sem_dose" }
+            : null;
+    }
+
+    function contarItensFornecidos(medicamentos) {
+        const encontrados = [];
+
+        for (const medicamento of medicamentos || []) {
+            const item = localizarMedicamentoNoCatalogo(medicamento.nome);
+
+            if (item) {
+                encontrados.push(item.nome);
+            }
+        }
+
+        return [...new Set(encontrados)];
+    }
 
     let prazoFinalAuxiliar = 0;
     let ultimoProgressoPublicado = 0;
+
+    /*
+     * MEDIÇÃO DE TEMPO
+     *
+     * Cada etapa cara registra quanto levou e por qual caminho passou. O
+     * resultado viaja junto com as receitas e é impresso no console da
+     * dispensação — o console do iframe auxiliar é fechado antes de dar
+     * para ler. Serve para decidir o que vale otimizar; pode ser removido
+     * junto com as chamadas a registrarTempo() sem afetar a importação.
+     */
+    const DIAGNOSTICO_TEMPOS = [];
+
+    function registrarTempo(etapa, inicioMs, detalhe = "") {
+        DIAGNOSTICO_TEMPOS.push({
+            etapa,
+            ms: Math.round(performance.now() - inicioMs),
+            detalhe
+        });
+    }
 
     if (ehGuiaAuxiliarDoProntuario()) {
         iniciarGuiaAuxiliar();
@@ -1028,6 +1451,8 @@
                 return;
             }
 
+            registrarDiagnosticoNoConsole(resultado.diagnostico);
+
             const receitas = Array.isArray(resultado.receitas)
                 ? resultado.receitas
                 : [];
@@ -1080,6 +1505,35 @@
             localStorage.removeItem(
                 `tm_celk_receitas_solicitacao_${resultado.id}`
             );
+        }
+
+        /*
+         * O iframe auxiliar é fechado logo após publicar o resultado, então
+         * o console dele some antes de dar para ler. As medições chegam aqui
+         * pelo mesmo canal das receitas e são impressas na dispensação.
+         */
+        function registrarDiagnosticoNoConsole(diagnostico) {
+            if (!diagnostico?.etapas?.length) {
+                return;
+            }
+
+            const somaPor = prefixo =>
+                diagnostico.etapas
+                    .filter(item => item.etapa.startsWith(prefixo))
+                    .reduce((total, item) => total + item.ms, 0);
+
+            const capturas = somaPor("anexo:captura") +
+                somaPor("receituario:captura");
+            const leituras = somaPor("anexo:leitura_pdf") +
+                somaPor("receituario:leitura_pdf");
+
+            console.groupCollapsed(
+                `[CELK TM] Importação em ${diagnostico.totalMs} ms — ` +
+                `${diagnostico.receitasImportadas} receita(s) — ` +
+                `rede/captura ${capturas} ms, leitura de PDF ${leituras} ms`
+            );
+            console.table(diagnostico.etapas);
+            console.groupEnd();
         }
 
         async function enriquecerReceitasComHistoricoDispensacoes(
@@ -1433,65 +1887,151 @@
                 lista.appendChild(vazio);
             }
 
+            /*
+             * Receitas sem nenhum item do catálogo saem da lista principal,
+             * mas continuam importadas e a um clique de distância. O catálogo
+             * cobre só o que teve movimento no período do relatório, então
+             * descartá-las de vez poderia esconder uma receita legítima.
+             */
+            const comItemFornecido = [];
+            const semItemFornecido = [];
+
             for (const receita of receitasPrescritas) {
-                const botao = document.createElement("button");
-                botao.type = "button";
-                botao.className = "tm-celk-receita-card";
+                receita.itensFornecidos = contarItensFornecidos(
+                    receita.medicamentos
+                );
 
-                const profissionalCompleto =
-                    receita.profissional ||
-                    "Profissional não informado";
-                const profissionalCard =
-                    simplificarProfissionalDoCard(
-                        profissionalCompleto
-                    );
+                (receita.itensFornecidos.length
+                    ? comItemFornecido
+                    : semItemFornecido
+                ).push(receita);
+            }
 
-                const medicamentosBloqueados =
-                    (receita.medicamentos || [])
-                        .filter(item =>
-                            Boolean(
-                                item.proximaDispensacao
-                            )
-                        )
-                        .map(item =>
-                            `${item.nome}: ${item.proximaDispensacao}`
-                        );
-
-                botao.innerHTML = `
-                    <strong class="tm-celk-card-data">${escapeHtml(receita.dataHora || "Sem data")}</strong>
-                    <span class="tm-celk-card-tipo">${escapeHtml(receita.tipoReceita || "Tipo não informado")}</span>
-                    <small
-                        class="tm-celk-card-profissional"
-                        title="${escapeHtml(profissionalCompleto)}"
-                    >${escapeHtml(profissionalCard)}</small>
-                    ${
-                        receita.proximaDispensacao
-                            ? `<small
-                                  class="tm-celk-card-proxima"
-                                  title="${escapeHtml(medicamentosBloqueados.join(" | "))}"
-                              >Próx. dispensação: ${escapeHtml(receita.proximaDispensacao)}${
-                                  (receita.proximasDispensacoes || []).length > 1
-                                      ? ` (+${receita.proximasDispensacoes.length - 1})`
-                                      : ""
-                              }</small>`
-                            : ""
-                    }
-                    ${
-                        receita.codigoValidador
-                            ? `<small class="tm-celk-card-codigo">Código: ${escapeHtml(receita.codigoValidador)}</small>`
-                            : ""
-                    }
-                `;
-
-                botao.addEventListener("click", () => {
-                    abrirModalReceita(receita, paciente);
-                });
-
-                lista.appendChild(botao);
+            for (const receita of comItemFornecido) {
+                lista.appendChild(montarCartaoReceita(receita, paciente));
             }
 
             painel.appendChild(lista);
+
+            if (semItemFornecido.length) {
+                painel.appendChild(
+                    montarAlternadorSemItemFornecido(
+                        semItemFornecido,
+                        paciente
+                    )
+                );
+            }
+
             referencia.parentNode.insertBefore(painel, referencia);
+        }
+
+        /*
+         * Linha "N receita(s) sem item fornecido — mostrar". As receitas são
+         * montadas só quando reveladas, e a lista some ao ser recolhida.
+         */
+        function montarAlternadorSemItemFornecido(receitas, paciente) {
+            const area = document.createElement("div");
+            area.className = "tm-celk-sem-item";
+
+            const alternador = document.createElement("button");
+            alternador.type = "button";
+            alternador.className = "tm-celk-sem-item-botao";
+
+            const lista = document.createElement("div");
+            lista.className = "tm-celk-receitas-lista";
+            lista.hidden = true;
+
+            const rotular = () => {
+                const plural = receitas.length > 1 ? "s" : "";
+                alternador.textContent =
+                    `${receitas.length} receita${plural} sem item fornecido — ` +
+                    (lista.hidden ? "mostrar" : "ocultar");
+            };
+
+            alternador.addEventListener("click", () => {
+                if (lista.hidden && !lista.childElementCount) {
+                    for (const receita of receitas) {
+                        lista.appendChild(
+                            montarCartaoReceita(receita, paciente)
+                        );
+                    }
+                }
+
+                lista.hidden = !lista.hidden;
+                rotular();
+            });
+
+            rotular();
+            area.appendChild(alternador);
+            area.appendChild(lista);
+            return area;
+        }
+
+        function montarCartaoReceita(receita, paciente) {
+            const botao = document.createElement("button");
+            botao.type = "button";
+            botao.className = "tm-celk-receita-card";
+
+            const profissionalCompleto =
+                receita.profissional ||
+                "Profissional não informado";
+            const profissionalCard =
+                simplificarProfissionalDoCard(
+                    profissionalCompleto
+                );
+
+            const medicamentosBloqueados =
+                (receita.medicamentos || [])
+                    .filter(item =>
+                        Boolean(
+                            item.proximaDispensacao
+                        )
+                    )
+                    .map(item =>
+                        `${item.nome}: ${item.proximaDispensacao}`
+                    );
+
+            const fornecidos = receita.itensFornecidos || [];
+
+            botao.innerHTML = `
+                <strong class="tm-celk-card-data">${escapeHtml(receita.dataHora || "Sem data")}</strong>
+                <span class="tm-celk-card-tipo">${escapeHtml(receita.tipoReceita || "Tipo não informado")}</span>
+                <small
+                    class="tm-celk-card-profissional"
+                    title="${escapeHtml(profissionalCompleto)}"
+                >${escapeHtml(profissionalCard)}</small>
+                ${
+                    fornecidos.length
+                        ? `<small
+                              class="tm-celk-card-fornecidos"
+                              title="${escapeHtml(fornecidos.join(" | "))}"
+                          >${fornecidos.length} no estoque</small>`
+                        : ""
+                }
+                ${
+                    receita.proximaDispensacao
+                        ? `<small
+                              class="tm-celk-card-proxima"
+                              title="${escapeHtml(medicamentosBloqueados.join(" | "))}"
+                          >Próx. dispensação: ${escapeHtml(receita.proximaDispensacao)}${
+                              (receita.proximasDispensacoes || []).length > 1
+                                  ? ` (+${receita.proximasDispensacoes.length - 1})`
+                                  : ""
+                          }</small>`
+                        : ""
+                }
+                ${
+                    receita.codigoValidador
+                        ? `<small class="tm-celk-card-codigo">Código: ${escapeHtml(receita.codigoValidador)}</small>`
+                        : ""
+                }
+            `;
+
+            botao.addEventListener("click", () => {
+                abrirModalReceita(receita, paciente);
+            });
+
+            return botao;
         }
 
         function simplificarProfissionalDoCard(
@@ -1786,11 +2326,39 @@
                     white-space: nowrap;
                     text-overflow: ellipsis;
                 }
+                .tm-celk-card-fornecidos {
+                    font-size: 9px;
+                    font-weight: bold;
+                    color: #1b5e20;
+                    white-space: nowrap;
+                    text-overflow: ellipsis;
+                }
                 .tm-celk-card-codigo {
                     margin-top: auto !important;
                     font-size: 9px;
                     white-space: nowrap;
                     text-overflow: ellipsis;
+                }
+                .tm-celk-sem-item {
+                    margin-top: 6px;
+                    border-top: 1px dashed #b0b0b0;
+                    padding-top: 6px;
+                }
+                .tm-celk-sem-item-botao {
+                    padding: 2px 8px;
+                    border: 1px solid #9e9e9e;
+                    border-radius: 3px;
+                    background: #eee;
+                    color: #444;
+                    cursor: pointer;
+                    font-size: 10px;
+                }
+                .tm-celk-sem-item-botao:hover {
+                    background: #e0e0e0;
+                }
+                .tm-celk-sem-item .tm-celk-receitas-lista {
+                    margin-top: 6px;
+                    max-height: 210px;
                 }
                 .tm-celk-modal-fundo {
                     position: fixed;
@@ -2096,6 +2664,8 @@
          * mesmo ponto após o reload do iframe.
          */
         if (estado.etapa === "tele_saude") {
+            const inicioTeleSaude = performance.now();
+
             try {
                 const receitasTeleSaude =
                     await extrairReceitasTeleSaudeDosAnexos(
@@ -2112,6 +2682,7 @@
                     erro?.message || String(erro);
             }
 
+            registrarTempo("FASE tele_saude (anexos)", inicioTeleSaude);
             estado.etapa = "receituario";
             salvarEstadoAuxiliar(estado);
         }
@@ -2119,6 +2690,8 @@
         let receitasReceituario = [];
 
         if (estado.etapa === "receituario") {
+            const inicioReceituario = performance.now();
+
             try {
                 receitasReceituario =
                     await extrairReceitasDoModuloReceituario(
@@ -2132,6 +2705,11 @@
                     throw erro;
                 }
             }
+
+            registrarTempo(
+                "FASE receituario",
+                inicioReceituario
+            );
         }
 
         const receitasEncontradas =
@@ -2152,7 +2730,15 @@
             id: idSolicitacao,
             paciente: solicitacao.paciente,
             receitas,
-            coletadoEm: Date.now()
+            coletadoEm: Date.now(),
+            diagnostico: {
+                totalMs: Math.round(
+                    Date.now() -
+                    (solicitacao.criadaEm || Date.now())
+                ),
+                receitasImportadas: receitas.length,
+                etapas: DIAGNOSTICO_TEMPOS
+            }
         });
 
         sessionStorage.removeItem(
@@ -2174,6 +2760,8 @@
         estado
     ) {
         garantirTempoAuxiliar("abrir o Receituário");
+
+        const inicioPreparo = performance.now();
 
         let filtro = document.querySelector(
             'select[wicketpath="panelContainer_nodePanel_form_containerHistorico_filtroHistorico"]'
@@ -2224,7 +2812,18 @@
 
         if (expansorHistorico) {
             expansorHistorico.click();
-            await esperar(400);
+
+            /*
+             * Espera o fieldset realmente abrir em vez de dormir um valor
+             * fixo. O teto continua sendo o antigo 400 ms, então o pior caso
+             * não piora — mas o caso comum custa o tempo real da animação.
+             */
+            await esperarCondicao(
+                () =>
+                    expansorHistorico.classList.contains("opened") ||
+                    !expansorHistorico.isConnected,
+                400
+            );
         }
 
         filtro = document.querySelector(
@@ -2267,14 +2866,22 @@
             }
         }
 
-        garantirTempoAuxiliar(
-            "expandir as receitas"
+        registrarTempo(
+            "receituario:preparo (navegação + filtros)",
+            inicioPreparo
         );
-        await expandirTodasAsReceitas(estado);
-
         garantirTempoAuxiliar("ler as receitas");
-        await esperar(120);
 
+        /*
+         * A tabela deliberadamente NÃO é expandida aqui. Data, tipo,
+         * profissional e situação já estão na própria linha da receita —
+         * só os medicamentos ficam nas linhas filhas. E, logo abaixo,
+         * complementarReceitasComPDF sobrescreve os medicamentos pelos do
+         * PDF sempre que consegue lê-lo. Expandir tudo de antemão custava
+         * um ida-e-volta ao servidor por receita para produzir um dado
+         * descartado em seguida na maioria dos casos. A expansão virou
+         * rede de segurança, paga só por quem realmente precisa dela.
+         */
         const receitasEncontradas =
             extrairReceitasDoHistorico();
 
@@ -2295,7 +2902,83 @@
             receitasParaConsulta
         );
 
+        await completarMedicamentosPeloHistorico(
+            receitasParaConsulta,
+            estado
+        );
+
         return receitasParaConsulta;
+    }
+
+    /*
+     * Rede de segurança para as receitas cujo PDF não rendeu medicamentos.
+     * É o único ponto que expande a tabela do histórico, e o custo — um
+     * ida-e-volta ao servidor por receita expandida — passa a ser pago
+     * apenas quando o PDF falhou, e não por todas as receitas.
+     *
+     * Uma falha aqui é engolida de propósito: a esta altura os PDFs já
+     * foram lidos com sucesso, e deixar a exceção subir descartaria todas
+     * as receitas do Receituário por causa de um complemento opcional.
+     */
+    async function completarMedicamentosPeloHistorico(receitas, estado) {
+        const pendentes = receitas.filter(
+            receita =>
+                receita._botaoImprimirWicketpath &&
+                !(receita.medicamentos || []).length
+        );
+
+        if (!pendentes.length) {
+            return;
+        }
+
+        const inicio = performance.now();
+
+        try {
+            await expandirTodasAsReceitas(estado);
+            await esperar(60);
+
+            const porChave = new Map();
+
+            for (const receita of extrairReceitasDoHistorico()) {
+                porChave.set(
+                    chaveReceitaDoHistorico(receita),
+                    receita
+                );
+            }
+
+            for (const receita of pendentes) {
+                const equivalente = porChave.get(
+                    chaveReceitaDoHistorico(receita)
+                );
+
+                if (!(equivalente?.medicamentos || []).length) {
+                    continue;
+                }
+
+                receita.medicamentos = equivalente.medicamentos;
+                receita.fonteMedicamentos = "historico";
+                delete receita.erroRelatorio;
+            }
+
+            registrarTempo(
+                "receituario:expansao_fallback",
+                inicio,
+                `${pendentes.length} receita(s)`
+            );
+        } catch (erro) {
+            registrarTempo(
+                "receituario:expansao_fallback_falhou",
+                inicio,
+                erro?.message || String(erro)
+            );
+        }
+    }
+
+    function chaveReceitaDoHistorico(receita) {
+        return [
+            normalizarDataHoraAnexo(receita.dataHora),
+            normalizarParaComparacao(receita.profissional)
+        ].join("::");
     }
 
     async function expandirTodasAsReceitas(estado) {
@@ -2335,7 +3018,12 @@
                 return;
             }
 
-            await esperar(120);
+            /*
+             * Respiro para o Wicket assentar o DOM antes da próxima expansão.
+             * Como o laço roda uma vez por receita do histórico, o valor é
+             * mantido curto: esperarCondicao acima já confirmou a expansão.
+             */
+            await esperar(40);
         }
     }
 
@@ -2472,15 +3160,26 @@
                 continue;
             }
 
+            const inicioAnexo = performance.now();
+
             try {
+                const inicioCaptura = performance.now();
                 const relatorio =
                     await capturarPDFDoAnexoPaciente(
                         candidato
                     );
+                registrarTempo(
+                    "anexo:captura",
+                    inicioCaptura,
+                    relatorio.tipo || "?"
+                );
+
+                const inicioLeitura = performance.now();
                 const dados =
                     await extrairDadosDoRelatorio(
                         relatorio
                     );
+                registrarTempo("anexo:leitura_pdf", inicioLeitura);
 
                 if (dados.medicamentos.length) {
                     receitas.push({
@@ -2532,8 +3231,14 @@
                  * Assim ele pode ser tentado novamente se houver uma recarga
                  * intermediária do Wicket.
                  */
+                registrarTempo(
+                    "anexo:falha",
+                    inicioAnexo,
+                    erro?.message || String(erro)
+                );
             }
 
+            registrarTempo("anexo:completo", inicioAnexo);
             fecharJanelasWicketDeConsulta();
             await esperar(25);
         }
@@ -2729,7 +3434,7 @@
             }
 
             if (
-                !dataDentroDoPeriodoDeUmAno(
+                !dataDentroDoPeriodoImportavel(
                     dataHora
                 )
             ) {
@@ -2741,6 +3446,9 @@
                     `${descricao} ${
                         linha.textContent || ""
                     }`
+                ) ||
+                extrairCodigoDoAnexoPaciente(
+                    descricao
                 );
 
             if (!codigoValidador) {
@@ -2793,13 +3501,17 @@
             );
         }
 
-        clicarElementoCompleto(
-            linha.querySelector("td") ||
-            linha
-        );
+        /*
+         * O painel de arquivos é recarregado a cada anexo selecionado. A
+         * assinatura de antes serve para saber que o conteúdo trocou de
+         * fato — sem isso, botões remanescentes do anexo ANTERIOR poderiam
+         * ser clicados e o PDF baixado seria o da receita errada.
+         */
+        const assinaturaAnterior =
+            obterAssinaturaPainelArquivosAnexo();
 
-        const botoes =
-            await esperarCondicao(
+        const aguardarArquivos = (limiteMs = TEMPO_SELECAO_ANEXO_MS) =>
+            esperarCondicao(
                 () => {
                     linha =
                         localizarLinhaAnexoPaciente(
@@ -2811,22 +3523,66 @@
                             candidato
                         );
 
-                    if (
-                        !linha?.classList.contains(
-                            "active"
-                        ) ||
-                        !encontrados.length
-                    ) {
+                    if (!encontrados.length) {
                         return null;
+                    }
+
+                    /*
+                     * Exigir a classe "active" isoladamente não era
+                     * confiável: o painel abria e a espera estourava assim
+                     * mesmo. A troca da assinatura é o sinal real de que os
+                     * arquivos exibidos pertencem a ESTE anexo; a classe
+                     * fica só como confirmação alternativa.
+                     */
+                    if (
+                        obterAssinaturaPainelArquivosAnexo() ===
+                        assinaturaAnterior
+                    ) {
+                        return linha?.classList.contains("active")
+                            ? encontrados
+                            : null;
                     }
 
                     return encontrados;
                 },
                 Math.min(
-                    TEMPO_SELECAO_ANEXO_MS,
+                    limiteMs,
                     tempoRestanteAuxiliarSeguro()
                 )
             );
+
+        clicarElementoCompleto(
+            linha.querySelector("td") ||
+            linha
+        );
+
+        let botoes = await aguardarArquivos();
+
+        /*
+         * Segunda tentativa: o Wicket descarta cliques recebidos enquanto
+         * ainda processa outra requisição, e o anexo que abre normalmente à
+         * mão falhava aqui por isso.
+         */
+        if (!botoes) {
+            linha =
+                localizarLinhaAnexoPaciente(candidato) || linha;
+
+            if (linha) {
+                clicarElementoCompleto(
+                    linha.querySelector("td") ||
+                    linha
+                );
+
+                /*
+                 * Janela menor na repescagem: se o painel não respondeu em
+                 * 5 s, não vai responder em outros 5. Isso limita o custo do
+                 * anexo problemático e preserva o tempo do Receituário.
+                 */
+                botoes = await aguardarArquivos(
+                    Math.round(TEMPO_SELECAO_ANEXO_MS / 2)
+                );
+            }
+        }
 
         if (!botoes) {
             throw new Error(
@@ -2876,6 +3632,19 @@
     function localizarBotoesDoAnexo(
         candidato
     ) {
+        const visiveis = seletor =>
+            [...document.querySelectorAll(seletor)].filter(
+                elemento =>
+                    elemento.isConnected &&
+                    (
+                        elemento.offsetParent !== null ||
+                        elemento.getClientRects().length > 0
+                    )
+            );
+
+        const acoes = base =>
+            `${base}[title="Consultar"], ${base}[title="Baixar"]`;
+
         const numeroLinha =
             String(
                 candidato.wicketpath || ""
@@ -2883,29 +3652,35 @@
                 /_rows_(\d+)$/
             )?.[1];
 
-        if (!numeroLinha) {
-            return [];
-        }
-
-        const seletorBase =
-            `a[wicketpath*="containerAnexos_tblAnexos_table_body_rows_${numeroLinha}_"]`;
-
-        return [
-            ...document.querySelectorAll(
-                `${seletorBase}[title="Consultar"], ` +
-                `${seletorBase}[title="Baixar"]`
-            )
-        ].filter(elemento => {
-            return (
-                elemento.isConnected &&
-                (
-                    elemento.offsetParent !==
-                        null ||
-                    elemento.getClientRects()
-                        .length > 0
+        /*
+         * Primeiro tenta a linha de mesmo número, que é o caso comum.
+         */
+        if (numeroLinha) {
+            const daMesmaLinha = visiveis(
+                acoes(
+                    `a[wicketpath*="containerAnexos_tblAnexos_table_body_rows_${numeroLinha}_"]`
                 )
             );
-        });
+
+            if (daMesmaLinha.length) {
+                return daMesmaLinha;
+            }
+        }
+
+        /*
+         * O painel de arquivos lista os anexos da linha JÁ selecionada e usa
+         * numeração própria: o 5º anexo da tabela costuma aparecer como
+         * "rows_1" aqui. Amarrar os dois números fazia receitas legítimas
+         * falharem com "não abriu os arquivos".
+         *
+         * Quem garante que estes botões são do anexo certo é a troca da
+         * assinatura do painel, verificada em capturarPDFDoAnexoPaciente.
+         */
+        return visiveis(
+            acoes(
+                'a[wicketpath*="containerAnexos_tblAnexos_table_body_rows_"]'
+            )
+        );
     }
 
     async function capturarAnexoTeleSaude(
@@ -3654,7 +4429,35 @@
             : correspondencia[1];
     }
 
-    function dataDentroDoPeriodoDeUmAno(valor) {
+    /*
+     * Nenhuma receita sobrevive a filtrarReceitasValidas além do maior prazo
+     * configurado em CONFIGURACAO_VALIDADE_RECEITAS (hoje 8 meses, de BASICA).
+     * Abrir anexos mais antigos que isso é trabalho jogado fora: o PDF é
+     * baixado e lido só para ser descartado no fim. O limite é derivado da
+     * configuração — e não fixado em código — para não voltar a divergir dela
+     * quando os prazos operacionais mudarem.
+     */
+    function calcularDataMaisAntigaImportavel(referencia) {
+        let maisAntiga = null;
+
+        for (const configuracao of Object.values(
+            CONFIGURACAO_VALIDADE_RECEITAS
+        )) {
+            const candidata = calcularDataFinalValidade(referencia, {
+                ...configuracao,
+                quantidade: -configuracao.quantidade
+            });
+
+            if (!maisAntiga || candidata < maisAntiga) {
+                maisAntiga = candidata;
+            }
+        }
+
+        maisAntiga.setHours(0, 0, 0, 0);
+        return maisAntiga;
+    }
+
+    function dataDentroDoPeriodoImportavel(valor) {
         const correspondencia = String(valor || "").match(
             /(\d{2})\/(\d{2})\/(\d{4})/
         );
@@ -3669,11 +4472,7 @@
             Number(correspondencia[1])
         );
         const hoje = new Date();
-        const limite = new Date(
-            hoje.getFullYear() - 1,
-            hoje.getMonth(),
-            hoje.getDate()
-        );
+        const limite = calcularDataMaisAntigaImportavel(hoje);
 
         return (
             !Number.isNaN(data.getTime()) &&
@@ -3809,11 +4608,11 @@
             );
 
         /*
-         * Se a descrição não revelar o tipo, mantém o limite máximo de
-         * um ano usado pela tabela. O PDF decidirá a categoria final.
+         * Se a descrição não revelar o tipo, mantém o limite máximo usado
+         * pela tabela. O PDF decidirá a categoria final.
          */
         if (!categoria) {
-            return dataDentroDoPeriodoDeUmAno(
+            return dataDentroDoPeriodoImportavel(
                 candidato.dataHora
             );
         }
@@ -4231,7 +5030,7 @@
             );
         }, Math.min(TEMPO_ETAPA_AUXILIAR_MS, tempoRestanteAuxiliarSeguro()));
 
-        await esperar(250);
+        await esperar(120);
     }
 
     function definirSelect(select, valor) {
@@ -4274,6 +5073,8 @@
             }
 
 
+            const inicioReceita = performance.now();
+
             try {
                 const botao = localizarBotaoImprimirDaReceita(receita);
 
@@ -4283,10 +5084,19 @@
                     continue;
                 }
 
+                const inicioCaptura = performance.now();
                 const relatorio =
                     await capturarRelatorioDoBotaoImprimir(botao);
+                registrarTempo(
+                    "receituario:captura",
+                    inicioCaptura,
+                    `${relatorio.origem || "?"}/${relatorio.tipo || "?"}`
+                );
+
+                const inicioLeitura = performance.now();
                 const dados =
                     await extrairDadosDoRelatorio(relatorio);
+                registrarTempo("receituario:leitura_pdf", inicioLeitura);
 
                 if (dados.unidade) {
                     receita.unidade = dados.unidade;
@@ -4323,6 +5133,7 @@
                 );
             }
 
+            registrarTempo("receituario:receita_completa", inicioReceita);
             await esperar(25);
         }
     }
@@ -4374,6 +5185,7 @@
             if (resultado.bytes) {
                 return {
                     tipo: "pdf",
+                    origem: "ajax_direto",
                     bytes: resultado.bytes,
                     url: resultado.url || ""
                 };
@@ -4382,6 +5194,7 @@
             if (resultado.texto) {
                 return {
                     tipo: "html",
+                    origem: "ajax_direto",
                     texto: resultado.texto,
                     url: resultado.url || ""
                 };
@@ -4393,7 +5206,14 @@
                 );
             }
 
-            return await baixarRelatorio(resultado.url);
+            /*
+             * Caminho caro: a resposta AJAX só trouxe um endereço, então é
+             * preciso uma segunda ida ao servidor para buscar o PDF em si.
+             */
+            return {
+                ...(await baixarRelatorio(resultado.url)),
+                origem: "get_extra"
+            };
         } finally {
             /*
              * A resposta XHR é lida antes de o Wicket executar o
@@ -5341,18 +6161,50 @@
                     normalizeWhitespace: true,
                     disableCombineTextItems: false
                 });
+                /*
+                 * item.transform traz a posi\u00E7\u00E3o em espa\u00E7o de usu\u00E1rio do PDF,
+                 * que IGNORA /Rotate. J\u00E1 viewport.width considera a rota\u00E7\u00E3o.
+                 * Numa p\u00E1gina com /Rotate 90 (as receitas de controle
+                 * especial em duas vias v\u00EAm assim) misturar os dois fazia a
+                 * divis\u00E3o em colunas cair no eixo errado: as "linhas" viravam
+                 * colunas visuais e o cabe\u00E7alho inteiro era colado no nome do
+                 * medicamento.
+                 *
+                 * applyTransform leva o ponto para o espa\u00E7o da viewport, onde
+                 * X e Y correspondem ao que se v\u00EA na tela.
+                 */
+                const paraViewport = ponto =>
+                    biblioteca.Util?.applyTransform
+                        ? biblioteca.Util.applyTransform(
+                            ponto,
+                            viewport.transform
+                        )
+                        : ponto;
+
                 const itens = conteudo.items
                     .filter(item => normalizarEspacos(item.str))
-                    .map(item => ({
-                        texto: normalizarEspacos(
-                            String(item.str || "")
-                                .replace(/\u200B|\u200C|\u200D|\uFEFF/g, "")
-                                .replace(/\u00A0/g, " ")
-                        ),
-                        x: Number(item.transform?.[4] || 0),
-                        y: Number(item.transform?.[5] || 0),
-                        largura: Number(item.width || 0)
-                    }));
+                    .map(item => {
+                        const [x, yDispositivo] = paraViewport([
+                            Number(item.transform?.[4] || 0),
+                            Number(item.transform?.[5] || 0)
+                        ]);
+
+                        return {
+                            texto: normalizarEspacos(
+                                String(item.str || "")
+                                    .replace(/\u200B|\u200C|\u200D|\uFEFF/g, "")
+                                    .replace(/\u00A0/g, " ")
+                            ),
+                            x,
+                            /*
+                             * Na viewport o Y cresce para baixo; o resto do
+                             * c\u00F3digo assume a conven\u00E7\u00E3o do PDF (cresce para
+                             * cima), ent\u00E3o o sinal \u00E9 invertido aqui.
+                             */
+                            y: -yDispositivo,
+                            largura: Number(item.width || 0)
+                        };
+                    });
                 const meio = viewport.width / 2;
                 const colunas = [
                     itens.filter(item => item.x < meio),
@@ -5481,6 +6333,23 @@
         return "";
     }
 
+    /*
+     * A coluna Descrição do anexo é curta e estruturada ("<rótulo> <código>").
+     * extrairCodigoValidador só reconhece o rótulo "RECEITUÁRIO ESPECIAL"; com
+     * isso, anexos como "RECEITUÁRIO LIVRE 159177803417216" (receitas de uso
+     * contínuo, não controladas) nunca eram considerados candidatos e o
+     * medicamento contínuo do paciente ficava de fora da importação. Aqui o
+     * texto já está isolado na célula da tabela, então basta pegar a sequência
+     * de dígitos no final — sem precisar do rótulo específico.
+     */
+    function extrairCodigoDoAnexoPaciente(descricao) {
+        const correspondencia = normalizarEspacos(descricao).match(
+            /(\d{10,24})\s*$/
+        );
+
+        return correspondencia?.[1] || "";
+    }
+
     function extrairDataReceitaDasLinhas(linhas) {
         for (const linha of linhas || []) {
             const correspondencia = String(linha).match(
@@ -5594,10 +6463,44 @@
         return "";
     }
 
+    /*
+     * O CELK imprime o nome da unidade seguido do endereço entre parênteses,
+     * e o pdf.js quebra isso em duas linhas justamente no meio dos
+     * parênteses:
+     *
+     *   "SANTO AGOSTINHO - CENTRO DE ESPECIALIDADES ... ( RUA LUIZ"
+     *   "PIROLLA DE NOE, Nº150 - RIO MAINA )"
+     *
+     * Sem juntar as duas, normalizarNomeUnidade não consegue remover o
+     * endereço (o parêntese nunca fecha) e ele acaba grudado no nome.
+     */
+    function juntarLinhasDeParentesesAbertos(linhas) {
+        const resultado = [];
+
+        for (const linha of linhas) {
+            const anterior = resultado[resultado.length - 1];
+            const abertos = anterior
+                ? (anterior.match(/\(/g) || []).length -
+                  (anterior.match(/\)/g) || []).length
+                : 0;
+
+            if (anterior && abertos > 0) {
+                resultado[resultado.length - 1] = normalizarEspacos(
+                    `${anterior} ${linha}`
+                );
+                continue;
+            }
+
+            resultado.push(linha);
+        }
+
+        return resultado;
+    }
+
     function extrairUnidadeOrigemDasLinhas(linhas) {
-        const candidatas = (linhas || [])
-            .map(normalizarLinhaPDF)
-            .filter(Boolean);
+        const candidatas = juntarLinhasDeParentesesAbertos(
+            (linhas || []).map(normalizarLinhaPDF).filter(Boolean)
+        );
 
         /*
          * Estrutura comum do cabeçalho:
@@ -5674,7 +6577,33 @@
             return false;
         }
 
-        return /^(?:FARMACIA|UNIDADE|UNID\.?|UBS\b|ESF\b|UPA\b|CAPS\b|CENTRO|POLICLINICA|HOSPITAL|CLINICA|AMBULATORIO|POSTO|SERVICO)/.test(
+        /*
+         * Linhas de endereço contêm palavras como "CENTRO" e casariam com a
+         * regra de conteúdo abaixo. Elas são descartadas antes.
+         */
+        if (
+            /^(?:ENDERE[CÇ]O|RUA|AV\.?|AVENIDA|TRAVESSA|ROD\.?|RODOVIA|CEP)\b/.test(
+                texto
+            )
+        ) {
+            return false;
+        }
+
+        if (
+            /^(?:FARMACIA|UNIDADE|UNID\.?|UBS\b|ESF\b|UPA\b|CAPS\b|CENTRO|POLICLINICA|HOSPITAL|CLINICA|AMBULATORIO|POSTO|SERVICO)/.test(
+                texto
+            )
+        ) {
+            return true;
+        }
+
+        /*
+         * O nome da unidade nem sempre começa pela palavra-chave — ex.:
+         * "SANTO AGOSTINHO - CENTRO DE ESPECIALIDADES EM SAUDE (CES)".
+         * Aqui a expressão é procurada em qualquer posição, mas só em
+         * formas compostas, que não aparecem por acaso num endereço.
+         */
+        return /\b(?:CENTRO DE (?:ESPECIALIDADES|SAUDE|REFERENCIA|ATEN[CÇ][AÃ]O)|UNIDADE (?:BASICA|DE SAUDE)|POSTO DE SAUDE|POLICLINICA|PRONTO (?:ATENDIMENTO|SOCORRO)|ESTRATEGIA (?:DE )?SAUDE DA FAMILIA|HOSPITAL|AMBULATORIO)\b/.test(
             texto
         );
     }
@@ -5704,6 +6633,16 @@
          */
         texto = texto.replace(
             /^\s*(?:(?:UNIDADE(?:\s+DE\s+ORIGEM)?|ESTABELECIMENTO)\s*:\s*)+/i,
+            ""
+        );
+
+        /*
+         * Nas receitas de controle especial a caixa "Diretor Técnico /
+         * Responsável" fica na mesma faixa horizontal do nome da unidade, e
+         * a remontagem por posição acaba grudando as duas coisas.
+         */
+        texto = texto.replace(
+            /\s+(?:DIRETOR\s+T[EÉ]CNICO\s*)?RESPONS[AÁ]VEL\s*$/i,
             ""
         );
 
@@ -5873,7 +6812,134 @@
             .filter(Boolean);
     }
 
+    /*
+     * FORMATO NATIVO DO CELK ("Receituário")
+     *
+     * Cada item ocupa um bloco de três linhas:
+     *
+     *   METOCLOPRAMIDA 10 MG                     ORAL
+     *   Quantidade Prescrita:   30 COMPRIMIDO(S)
+     *   Posologia: 1 COMPRIMIDO(S) ao dia por 30 dia(s).
+     *
+     * O reconhecedor genérico não dá conta disso porque exige quantidade e
+     * unidade no FIM da linha: aqui o fim da linha é a via de administração,
+     * e a quantidade mora na linha seguinte, atrás de um rótulo. Pior, ele
+     * casava com a própria linha do rótulo e criava um medicamento fantasma
+     * chamado "Quantidade Prescrita:".
+     *
+     * A ordem em que o pdf.js devolve as três linhas varia, então o rótulo e
+     * a quantidade são aceitos tanto juntos quanto separados.
+     */
+    function interpretarMedicamentosFormatoCelk(linhas) {
+        const medicamentos = [];
+        let atual = null;
+
+        const finalizarAtual = () => {
+            if (!atual) {
+                return;
+            }
+
+            atual.posologia = normalizarEspacos(atual.posologia);
+            atual.quantidade = normalizarEspacos(atual.quantidade);
+            medicamentos.push(atual);
+            atual = null;
+        };
+
+        for (const original of linhas) {
+            const linha = normalizarLinhaPDF(original);
+
+            if (!linha) {
+                continue;
+            }
+
+            const posologia = linha.match(
+                /^POSOLOGIA\s*:?\s*(.*)$/i
+            );
+
+            if (posologia) {
+                if (atual) {
+                    atual.posologia = normalizarEspacos(
+                        `${atual.posologia} ${posologia[1]}`
+                    );
+                }
+                continue;
+            }
+
+            /*
+             * "Quantidade Prescrita: 30 COMPRIMIDO(S)" no receituário comum
+             * e "Quantidade: 60 COMPRIMIDO(S)" na receita de controle
+             * especial — o CELK usa os dois rótulos. O valor também pode vir
+             * sozinho na linha seguinte, quando o pdf.js separa o número.
+             */
+            const rotuloQuantidade = linha.match(
+                /^QUANTIDADE(?:\s+PRESCRITA)?\s*:?\s*(.*)$/i
+            );
+
+            if (rotuloQuantidade) {
+                if (atual && rotuloQuantidade[1]) {
+                    atual.quantidade = rotuloQuantidade[1];
+                }
+                continue;
+            }
+
+            /*
+             * Número seguido de embalagem numa linha isolada: é a
+             * quantidade que se desgarrou do rótulo.
+             */
+            const quantidadeSolta = linha.match(
+                /^(\d+(?:[.,]\d+)?)\s+([A-ZÀ-Ý][A-ZÀ-Ý()\s]*)$/i
+            );
+
+            if (atual && !atual.quantidade && quantidadeSolta) {
+                atual.quantidade = linha;
+                continue;
+            }
+
+            if (!VIA_ADMINISTRACAO_NO_FIM.test(linha)) {
+                continue;
+            }
+
+            const nome = normalizarEspacos(
+                linha.replace(VIA_ADMINISTRACAO_NO_FIM, "")
+            );
+
+            if (
+                !nome ||
+                nome.length < 2 ||
+                /^(?:NOME|CNS|CPF|IDADE|ENDERE[CÇ]O|DATA|POSOLOGIA|QUANTIDADE|USO)\b/i.test(
+                    nome
+                )
+            ) {
+                continue;
+            }
+
+            finalizarAtual();
+            atual = {
+                nome: limparNomeMedicamentoPDF(nome),
+                posologia: "",
+                quantidade: "",
+                situacao: "Não informada no relatório",
+                fonte: "pdf_celk"
+            };
+        }
+
+        finalizarAtual();
+        return medicamentos;
+    }
+
     function interpretarMedicamentosDoPDF(linhas) {
+        /*
+         * O formato nativo do CELK é testado primeiro e, quando reconhecido,
+         * decide sozinho. O caminho genérico abaixo continua intocado para os
+         * PDFs do Medical Prime, que já funcionavam.
+         */
+        const doFormatoCelk =
+            interpretarMedicamentosFormatoCelk(linhas);
+
+        if (doFormatoCelk.length) {
+            return doFormatoCelk;
+        }
+
         const medicamentos = [];
         let atual = null;
 
@@ -5948,12 +7014,22 @@
             .replace(/[–—−]/g, "-")
             .replace(/_/g, "-");
 
+        /*
+         * O CELK pluraliza escrevendo "COMPRIMIDO(S)", "CÁPSULA(S)". As
+         * alternativas abaixo terminam em "S?", que cobre "COMPRIMIDOS" mas
+         * NÃO "COMPRIMIDO(S)" — e como a expressão exige fim de linha logo
+         * depois, o "(S)" fazia o reconhecimento falhar por completo. Era o
+         * caso de todas as receitas do Medical Prime.
+         */
+        const sufixoPluralCelk = "(?:\\(S\\))?";
+
         const unidadeCompleta =
             "(?:COMPRIMIDOS?|COMPS?|CPS?|CAIXAS?|CXS?|" +
             "C[AÁ]PSULAS?|CAPS?|FRASCOS?|FRS?|" +
             "AMPOLAS?|AMPS?|UNIDADES?|UNIDS?|UNS?|" +
             "SACH(?:E|Ê)S?|ENVELOPES?|BISNAGAS?|" +
-            "TUBOS?|VIDROS?|DOSES?|ML|L|G)";
+            "TUBOS?|VIDROS?|DOSES?|ML|L|G)" +
+            sufixoPluralCelk;
 
         /*
          * Unidades fortes são embalagens/quantidades. Elas podem ser
@@ -5966,7 +7042,8 @@
             "C[AÁ]PSULAS?|CAPS?|FRASCOS?|FRS?|" +
             "AMPOLAS?|AMPS?|UNIDADES?|UNIDS?|UNS?|" +
             "SACH(?:E|Ê)S?|ENVELOPES?|BISNAGAS?|" +
-            "TUBOS?|VIDROS?|DOSES?)";
+            "TUBOS?|VIDROS?|DOSES?)" +
+            sufixoPluralCelk;
 
         const expressoes = [
             /*
@@ -6033,6 +7110,14 @@
                     nome
                 ) ||
                 /^(?:PACIENTE|IDADE|CNS|CPF|ENDEREÇO|NOME DA MÃE|CRM|DATA)\b/i.test(
+                    nome
+                ) ||
+                /*
+                 * Rótulos de campo do CELK. Sem isto, "Quantidade Prescrita:
+                 * 10 UNIDADE" era lido como um medicamento chamado
+                 * "Quantidade Prescrita:" — pior que não reconhecer nada.
+                 */
+                /^(?:QUANTIDADE\s+PRESCRITA|POSOLOGIA|QUANTIDADE)\b/i.test(
                     nome
                 )
             ) {
@@ -6311,7 +7396,14 @@
                     return;
                 }
 
-                setTimeout(testar, 200);
+                /*
+                 * Uma importação faz dezenas dessas esperas em sequência (uma
+                 * por expansão de receita, uma por anexo selecionado, etc.).
+                 * Sondar a cada 200 ms desperdiçava ~100 ms em média por
+                 * espera depois que a condição já era verdadeira. O custo de
+                 * sondar mais rápido é uma consulta ao DOM a mais.
+                 */
+                setTimeout(testar, INTERVALO_SONDAGEM_CONDICAO_MS);
             };
 
             testar();
