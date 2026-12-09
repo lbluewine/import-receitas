@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "CELK Importar Receitas (teste)",
+  "version": "0.1.0",
+  "description": "Versão de testes, em extensão, dos userscripts Importar Receitas e Preencher Dispensação.",
+  "host_permissions": ["https://criciuma.celk.com.br/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://criciuma.celk.com.br/gem/page*"],
+      "js": ["lib/pdf.worker.min.js", "lib/pdf.min.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://criciuma.celk.com.br/materiais/dispensacao/*",
+        "https://criciuma.celk.com.br/gem/page*"
+      ],
+      "js": ["importar_receitas.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://criciuma.celk.com.br/materiais/dispensacao/*"],
+      "js": ["preencher_dispensacao.js"],
+      "world": "MAIN",
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}
