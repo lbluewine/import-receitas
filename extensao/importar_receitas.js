@@ -6151,6 +6151,7 @@
             data: new Uint8Array(arrayBuffer)
         });
         const pdf = await tarefa.promise;
+        const totalPaginas = pdf.numPages; // lido antes do destroy()
         const encontrados = [];
         const unidadesEncontradas = [];
         const todasAsLinhas = [];
@@ -6275,9 +6276,24 @@
             escolherUnidadeOrigem(unidadesEncontradas) ||
             extrairUnidadeOrigemDasLinhas(todasAsLinhas);
 
+        const linhasUnicas = [...new Set(
+            todasAsLinhas.map(normalizarLinhaPDF).filter(Boolean)
+        )];
+
+        /*
+         * Diagnóstico: junto do aviso vão as linhas que o PDF.js extraiu,
+         * para descobrir por que o parser não reconheceu nenhum item
+         * (formato de linha novo, colunas trocadas, texto em imagem...).
+         * Um PDF sem nenhuma linha é imagem escaneada, sem texto para ler.
+         */
         if (!medicamentos.length) {
             console.warn(
-                "[CELK TM] PDF lido sem medicamentos reconhecidos."
+                `[CELK TM] PDF lido sem medicamentos reconhecidos ` +
+                    `(${totalPaginas} página(s), ${linhasUnicas.length} linha(s) de texto). ` +
+                    "Linhas lidas:\n" +
+                    (linhasUnicas.length
+                        ? linhasUnicas.slice(0, 150).join("\n")
+                        : "(nenhuma: o PDF parece ser imagem, sem texto)")
             );
         }
 
@@ -6286,10 +6302,6 @@
                 "[CELK TM] PDF lido sem unidade de origem reconhecida."
             );
         }
-
-        const linhasUnicas = [...new Set(
-            todasAsLinhas.map(normalizarLinhaPDF).filter(Boolean)
-        )];
         const metadados =
             extrairMetadadosReceitaDasLinhas(linhasUnicas);
 
