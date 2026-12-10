@@ -20,7 +20,10 @@ Versão em extensão do Chrome dos dois userscripts do Tampermonkey:
    Dispensação, como antes.
 
 O prontuário fica aberto num quadro oculto enquanto a lista estiver na
-tela, por isso cada receita abre em cerca de 1 segundo.
+tela. As receitas do Receituário aparecem primeiro; as da Tele Saúde entram
+logo depois. Com a lista na tela, as receitas válidas vão sendo abertas em
+segundo plano, uma por vez; quando você clica, normalmente já estão prontas.
+Um clique passa na frente da fila.
 
 Rodam no contexto da página (`world: MAIN`), como o `@inject-into page` dos
 userscripts. O PDF.js 3.11.174 vem junto em `lib/` (pdfjs-dist, licença

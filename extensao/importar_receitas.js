@@ -1920,12 +1920,29 @@
         }
 
         function tratarListaRecebida(resultado) {
-            limparTemporizadores();
+            const mesmaSessao = sessaoReceitas?.id === resultado.id;
+
+            /* Cópia atrasada da lista parcial depois da completa: ignora. */
+            if (resultado.parcial && mesmaSessao && !sessaoReceitas.parcial) {
+                return;
+            }
+
             liberarTelaDispensacao();
-            solicitacaoPendenteId = null;
-            ultimoProgressoIframe = 0;
-            limiteAbsolutoIframe = 0;
-            localStorage.removeItem(CHAVE_RESULTADO);
+
+            if (resultado.parcial) {
+                /*
+                 * Receituário já na tela; os anexos ainda vêm. O watchdog
+                 * continua valendo para essa segunda parte.
+                 */
+                ultimoProgressoIframe = Date.now();
+                armarWatchdogIframe(resultado.id);
+            } else {
+                limparTemporizadores();
+                solicitacaoPendenteId = null;
+                ultimoProgressoIframe = 0;
+                limiteAbsolutoIframe = 0;
+                localStorage.removeItem(CHAVE_RESULTADO);
+            }
 
             const pacienteAtual = obterPacienteAtual();
 
@@ -1955,11 +1972,16 @@
                     ? resultado.receitas
                     : [],
                 avisos: resultado.avisos || [],
-                cache: new Map()
+                parcial: Boolean(resultado.parcial),
+                /* Receitas já abertas/pré-carregadas continuam valendo. */
+                cache: mesmaSessao ? sessaoReceitas.cache : new Map()
             };
 
             renderizarListaReceitas();
-            definirEstadoBotao("importado");
+
+            if (!resultado.parcial) {
+                definirEstadoBotao("importado");
+            }
 
             /* Em segundo plano: marca a próxima dispensação dos itens. */
             obterHistoricoDispensacoesMemo();
@@ -2007,7 +2029,7 @@
             const lista = document.createElement("div");
             lista.className = "tm-celk-lr-lista";
 
-            if (!principais.length) {
+            if (!principais.length && !sessaoReceitas.parcial) {
                 const vazio = document.createElement("div");
                 vazio.className = "tm-celk-lr-vazio";
                 vazio.textContent = "Nenhuma receita válida encontrada.";
@@ -2016,6 +2038,13 @@
 
             principais.forEach(item => lista.appendChild(montarItemLista(item)));
             painel.appendChild(lista);
+
+            if (sessaoReceitas.parcial) {
+                const carregando = document.createElement("div");
+                carregando.className = "tm-celk-lr-aviso";
+                carregando.textContent = "Buscando também as receitas da Tele Saúde…";
+                painel.appendChild(carregando);
+            }
 
             if (outras.length) {
                 const alternador = document.createElement("button");
@@ -2052,6 +2081,10 @@
             botao.type = "button";
             botao.className = "tm-celk-lr-item";
             botao.dataset.chave = item.chave;
+
+            if (sessaoReceitas?.cache.has(item.chave)) {
+                botao.classList.add("tm-celk-lr-aberta");
+            }
 
             const partes = [
                 ["tm-celk-lr-data", item.dataHora ? item.dataHora.slice(0, 10) : "Sem data"],
@@ -2247,21 +2280,44 @@
         }
 
         function receberReceitaAberta(dados) {
-            if (!pedidoReceita || dados.idComando !== pedidoReceita.idComando) {
+            /*
+             * Chega tanto a resposta de um clique quanto a da pré-carga. Casa
+             * pela chave: se a receita pedida estava sendo pré-carregada, é
+             * essa resposta que abre o painel.
+             */
+            const doPedido =
+                pedidoReceita &&
+                (dados.idComando === pedidoReceita.idComando ||
+                    dados.chave === pedidoReceita.chave);
+            const item = doPedido
+                ? pedidoReceita.item
+                : sessaoReceitas?.receitas.find(
+                      receita => receita.chave === dados.chave
+                  );
+
+            if (!item) {
                 return;
             }
 
-            const { item, inicio } = pedidoReceita;
-            cancelarPedidoReceita();
+            const inicio = doPedido ? pedidoReceita.inicio : null;
+
+            if (doPedido) {
+                cancelarPedidoReceita();
+            }
 
             console.info(
-                `[CELK TM] Receita ${item.dataHora} aberta em ` +
-                `${Math.round(performance.now() - inicio)} ms`,
+                `[CELK TM] Receita ${item.dataHora} ` +
+                (dados.preCarga ? "pré-carregada" : "aberta") +
+                (inicio !== null
+                    ? ` — na tela em ${Math.round(performance.now() - inicio)} ms`
+                    : ""),
                 dados.diagnostico?.etapas || ""
             );
 
             if (!dados.sucesso) {
-                mostrarErroNoPainel(item, dados.erro || "Falha ao abrir.", true);
+                if (doPedido) {
+                    mostrarErroNoPainel(item, dados.erro || "Falha ao abrir.", true);
+                }
                 return;
             }
 
@@ -2290,7 +2346,10 @@
             document
                 .querySelector(`.tm-celk-lr-item[data-chave="${escapeCss(item.chave)}"]`)
                 ?.classList.add("tm-celk-lr-aberta");
-            preencherPainelReceita(aberta);
+
+            if (doPedido) {
+                preencherPainelReceita(aberta);
+            }
 
             /* Próxima dispensação dos itens, quando o histórico chegar. */
             enriquecerReceitasComHistoricoDispensacoes([receita])
@@ -3710,9 +3769,11 @@
         return {
             id: idSolicitacao,
             modo: "lista",
-            etapa: "lista_anexos",
+            etapa: "lista_receituario",
+            receituario: [],
             anexos: [],
             lista: [],
+            preCarregadas: [],
             expansoes: 0,
             filtroTentativas: 0,
             paginaTentativas: 0
@@ -3731,6 +3792,28 @@
                     TEMPO_TOTAL_PROCESSO_MS
             );
 
+            /*
+             * O Receituário vem primeiro e já é publicado sozinho: é a fonte
+             * principal e aparece na tela sem esperar pelos anexos.
+             */
+            if (estado.etapa === "lista_receituario") {
+                const inicioReceituario = performance.now();
+
+                try {
+                    await prepararReceituario(estado);
+                    estado.receituario = extrairReceitasDoHistorico();
+                } catch (erro) {
+                    estado.receituario = [];
+                    estado.erroReceituario = erro?.message || String(erro);
+                }
+
+                registrarTempo("lista:receituario", inicioReceituario);
+                estado.etapa = "lista_anexos";
+                estado.lista = montarListaDeReceitas(estado.receituario, []);
+                salvarEstadoAuxiliar(estado);
+                publicarLista(solicitacao, idSolicitacao, estado, true);
+            }
+
             if (estado.etapa === "lista_anexos") {
                 const inicio = performance.now();
 
@@ -3745,62 +3828,15 @@
                 }
 
                 registrarTempo("lista:anexos", inicio);
-                estado.etapa = "lista_receituario";
-                salvarEstadoAuxiliar(estado);
             }
-
-            let receitasReceituario = [];
-            const inicioReceituario = performance.now();
-
-            try {
-                await prepararReceituario(estado);
-                receitasReceituario = extrairReceitasDoHistorico();
-            } catch (erro) {
-                estado.erroReceituario = erro?.message || String(erro);
-
-                if (!estado.anexos.length) {
-                    throw erro;
-                }
-            }
-
-            registrarTempo("lista:receituario", inicioReceituario);
 
             estado.lista = montarListaDeReceitas(
-                receitasReceituario,
-                estado.anexos
+                estado.receituario || [],
+                estado.anexos || []
             );
             estado.etapa = "servidor";
             salvarEstadoAuxiliar(estado);
-
-            const avisos = [];
-
-            if (estado.erroAnexos) {
-                avisos.push(`Tele Saúde: ${estado.erroAnexos}`);
-            }
-
-            if (estado.erroReceituario) {
-                avisos.push(`Receituário: ${estado.erroReceituario}`);
-            }
-
-            publicarResultadoAuxiliar({
-                tipo: "lista",
-                sucesso: true,
-                id: idSolicitacao,
-                paciente: solicitacao.paciente,
-                receitas: estado.lista.map(item => {
-                    const copia = { ...item };
-                    delete copia._interno;
-                    return copia;
-                }),
-                avisos,
-                diagnostico: {
-                    totalMs: Math.round(
-                        Date.now() - (solicitacao.criadaEm || Date.now())
-                    ),
-                    receitasImportadas: estado.lista.length,
-                    etapas: DIAGNOSTICO_TEMPOS
-                }
-            });
+            publicarLista(solicitacao, idSolicitacao, estado, false);
         }
 
         avisarDispensacao({ tipo: "tm-celk-servidor-pronto" });
@@ -3810,7 +3846,98 @@
 
         if (estado.comandoPendente) {
             receberComando(estado.comandoPendente, idSolicitacao);
+        } else {
+            agendarPreCarga(idSolicitacao);
         }
+    }
+
+    function publicarLista(solicitacao, idSolicitacao, estado, parcial) {
+        const avisos = [];
+
+        if (estado.erroReceituario) {
+            avisos.push(`Receituário: ${estado.erroReceituario}`);
+        }
+
+        if (!parcial && estado.erroAnexos) {
+            avisos.push(`Tele Saúde: ${estado.erroAnexos}`);
+        }
+
+        publicarResultadoAuxiliar({
+            tipo: "lista",
+            sucesso: true,
+            parcial,
+            id: idSolicitacao,
+            paciente: solicitacao.paciente,
+            receitas: (estado.lista || []).map(item => {
+                const copia = { ...item };
+                delete copia._interno;
+                return copia;
+            }),
+            avisos,
+            diagnostico: {
+                totalMs: Math.round(
+                    Date.now() - (solicitacao.criadaEm || Date.now())
+                ),
+                receitasImportadas: (estado.lista || []).length,
+                etapas: DIAGNOSTICO_TEMPOS.slice()
+            }
+        });
+    }
+
+    /*
+     * Pré-carga: com a lista na tela, o prontuário já vai abrindo as receitas
+     * válidas, uma por vez, e mandando o resultado para a dispensação. Quando
+     * o usuário clica, normalmente a receita já está pronta. Um clique passa
+     * na frente da fila: espera no máximo a receita que está sendo aberta.
+     * Primeiro as do módulo em que o prontuário já está, para trocar de
+     * módulo (e recarregar a página) uma vez só.
+     */
+    function agendarPreCarga(idSolicitacao) {
+        setTimeout(() => {
+            if (comandoEmExecucao || proximoComando) {
+                return;
+            }
+
+            const item = proximaPreCarga(idSolicitacao);
+
+            if (item) {
+                receberComando(
+                    {
+                        idComando: `pre_${Date.now()}_${item.chave}`,
+                        chave: item.chave,
+                        preCarga: true
+                    },
+                    idSolicitacao
+                );
+            }
+        }, 50);
+    }
+
+    function proximaPreCarga(idSolicitacao) {
+        const estado = lerEstadoLista(idSolicitacao);
+        const feitas = new Set(estado.preCarregadas || []);
+        const pendentes = (estado.lista || []).filter(
+            item =>
+                item.ativa &&
+                item.estadoValidade !== "vencida" &&
+                !feitas.has(item.chave)
+        );
+
+        if (!pendentes.length) {
+            return null;
+        }
+
+        const noReceituario = Boolean(
+            document.querySelector(
+                'select[wicketpath="panelContainer_nodePanel_form_containerHistorico_filtroHistorico"]'
+            )
+        );
+
+        return (
+            pendentes.find(
+                item => (item.origemReceita === "tele_saude") !== noReceituario
+            ) || pendentes[0]
+        );
     }
 
     /*
@@ -3993,7 +4120,14 @@
         }
 
         if (comandoEmExecucao) {
-            if (comandoEmExecucao.idComando !== comando.idComando) {
+            /*
+             * A receita pedida já está sendo aberta (pela pré-carga): a
+             * resposta dela serve, e a dispensação casa pela chave.
+             */
+            if (
+                comandoEmExecucao.idComando !== comando.idComando &&
+                comandoEmExecucao.chave !== comando.chave
+            ) {
                 proximoComando = comando;
             }
             return;
@@ -4008,7 +4142,10 @@
                 const seguinte = proximoComando;
                 proximoComando = null;
                 receberComando(seguinte, idSolicitacao);
+                return;
             }
+
+            agendarPreCarga(idSolicitacao);
         });
     }
 
@@ -4027,8 +4164,15 @@
                 tipo: "tm-celk-receita",
                 idComando: comando.idComando,
                 chave: comando.chave,
+                preCarga: Boolean(comando.preCarga),
                 ...resposta
             });
+
+            const atual = lerEstadoLista(idSolicitacao);
+            atual.preCarregadas = [
+                ...new Set([...(atual.preCarregadas || []), comando.chave])
+            ];
+            salvarEstadoAuxiliar(atual);
         };
 
         if (tentativas > MAX_TENTATIVAS_COMANDO) {
