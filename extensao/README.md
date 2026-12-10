@@ -47,6 +47,11 @@ O prontuário fica aberto num quadro oculto enquanto a lista estiver na
 tela. As receitas do Receituário aparecem primeiro; as da Tele Saúde entram
 logo depois. Com a lista na tela, as receitas válidas vão sendo abertas em
 segundo plano, uma por vez; quando você clica, normalmente já estão prontas.
+
+A lista fica guardada na aba: ao atualizar a página (F5) ela volta na hora,
+com os grupos e os medicamentos já lidos. O prontuário oculto só é reaberto
+quando você clica numa receita (o primeiro clique leva alguns segundos). A
+lista é apagada quando o paciente é removido do campo ou trocado.
 Um clique passa na frente da fila.
 
 Rodam no contexto da página (`world: MAIN`), como o `@inject-into page` dos

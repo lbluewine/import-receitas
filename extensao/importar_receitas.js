@@ -1101,7 +1101,11 @@
 
             observerInterface = new MutationObserver(() => {
                 adicionarBotao();
+                vigiarPacienteDaLista();
             });
+
+            /* também sem mudanças no DOM, para o prazo do paciente vazio */
+            setInterval(vigiarPacienteDaLista, 1000);
 
             observerInterface.observe(document.documentElement, {
                 childList: true,
@@ -1162,7 +1166,7 @@
                 fontWeight: "bold"
             });
 
-            botao.addEventListener("click", prepararCaptura);
+            botao.addEventListener("click", () => prepararCaptura());
             referencia.insertAdjacentElement("afterend", botao);
         }
 
@@ -1216,7 +1220,11 @@
             botao.style.cursor = "pointer";
         }
 
-        function prepararCaptura() {
+        /*
+         * manterLista: religa o prontuário oculto por baixo de uma lista
+         * restaurada depois de atualizar a página, sem apagar a lista.
+         */
+        function prepararCaptura(opcoes = {}) {
             const botaoOriginal = document.querySelector(
                 SELETOR_BOTAO_PRONTUARIO
             );
@@ -1233,9 +1241,14 @@
                 return;
             }
 
-            encerrarSessaoReceitas();
+            if (!opcoes.manterLista) {
+                encerrarSessaoReceitas();
+            }
+
             encerrarCapturaAnterior();
-            definirEstadoBotao("importando");
+            definirEstadoBotao(
+                opcoes.manterLista ? "importado" : "importando"
+            );
 
             const idSolicitacao =
                 Date.now() + "_" + Math.random().toString(36).slice(2, 9);
@@ -2060,6 +2073,222 @@
 
             sessaoReceitas = null;
             historicoDispensacoesPromessa = null;
+            apagarListaSalva();
+        }
+
+        /* -------------------------------------------------------------- */
+        /* LISTA SALVA NA ABA (sobrevive a atualizar a página)            */
+        /* -------------------------------------------------------------- */
+
+        /*
+         * sessionStorage: vale só para esta aba e some ao fechá-la. A lista
+         * é apagada quando o paciente sai do campo ou é trocado. Os PDFs
+         * não são guardados (são grandes); voltam do prontuário ao abrir.
+         */
+        const CHAVE_LISTA_SALVA = "tm_celk_lista_receitas_v1";
+        const PRAZO_PACIENTE_VAZIO_MS = 1500;
+        const PRAZO_PACIENTE_NA_CARGA_MS = 10000;
+        const paginaCarregadaEm = Date.now();
+
+        let listaSalva = lerListaSalva();
+        let pacienteVazioDesde = 0;
+
+        function lerListaSalva() {
+            try {
+                const dados = JSON.parse(
+                    sessionStorage.getItem(CHAVE_LISTA_SALVA) || "null"
+                );
+
+                return dados?.paciente?.id && Array.isArray(dados.receitas)
+                    ? dados
+                    : null;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function apagarListaSalva() {
+            listaSalva = null;
+
+            try {
+                sessionStorage.removeItem(CHAVE_LISTA_SALVA);
+            } catch (_) {
+                /* armazenamento indisponível */
+            }
+        }
+
+        function salvarListaReceitas() {
+            if (!sessaoReceitas?.paciente?.id) {
+                return;
+            }
+
+            const base = {
+                paciente: sessaoReceitas.paciente,
+                receitas: sessaoReceitas.receitas,
+                avisos: sessaoReceitas.avisos || [],
+                falhas: [...(sessaoReceitas.falhas || [])],
+                gruposAbertos: [...(sessaoReceitas.gruposAbertos || [])],
+                salvoEm: Date.now()
+            };
+            const cache = [...sessaoReceitas.cache].map(([chave, aberta]) => [
+                chave,
+                {
+                    receita: aberta.receita,
+                    textoRelatorio: String(aberta.textoRelatorio || "").slice(0, 20000)
+                }
+            ]);
+
+            for (const tentativa of [{ ...base, cache }, base]) {
+                try {
+                    sessionStorage.setItem(
+                        CHAVE_LISTA_SALVA,
+                        JSON.stringify(tentativa)
+                    );
+                    return;
+                } catch (_) {
+                    /* cheio: tenta de novo sem as receitas lidas */
+                }
+            }
+        }
+
+        function restaurarListaSalva(dados) {
+            sessaoReceitas = {
+                id: `restaurada_${Date.now()}`,
+                paciente: dados.paciente,
+                receitas: dados.receitas,
+                avisos: dados.avisos || [],
+                parcial: false,
+                restaurada: true,
+                cache: new Map(
+                    (dados.cache || []).map(([chave, aberta]) => [
+                        chave,
+                        {
+                            receita: aberta.receita,
+                            pdf: null,
+                            textoRelatorio: aberta.textoRelatorio || "",
+                            restaurada: true
+                        }
+                    ])
+                ),
+                falhas: new Set(dados.falhas || []),
+                gruposAbertos: new Set(dados.gruposAbertos || [])
+            };
+
+            renderizarListaReceitas();
+            definirEstadoBotao("importado");
+            obterHistoricoDispensacoesMemo();
+            console.info(
+                "[CELK TM] Lista de receitas restaurada após atualizar a página."
+            );
+        }
+
+        function descartarListaDoPaciente() {
+            const id = sessaoReceitas?.id;
+
+            encerrarSessaoReceitas();
+
+            if (id) {
+                removerIframeAuxiliar(id);
+            }
+
+            document.getElementById(ID_PAINEL)?.remove();
+            definirEstadoBotao("pronto");
+        }
+
+        function vigiarPacienteDaLista() {
+            const atual = obterPacienteAtual();
+
+            if (sessaoReceitas) {
+                if (!atual.id) {
+                    /*
+                     * O Wicket às vezes recria o campo do paciente por um
+                     * instante; só conta como removido se durar.
+                     */
+                    if (!pacienteVazioDesde) {
+                        pacienteVazioDesde = Date.now();
+                    } else if (
+                        Date.now() - pacienteVazioDesde >=
+                        PRAZO_PACIENTE_VAZIO_MS
+                    ) {
+                        pacienteVazioDesde = 0;
+                        descartarListaDoPaciente();
+                    }
+                    return;
+                }
+
+                pacienteVazioDesde = 0;
+
+                if (
+                    sessaoReceitas.paciente?.id &&
+                    atual.id !== sessaoReceitas.paciente.id
+                ) {
+                    descartarListaDoPaciente();
+                }
+                return;
+            }
+
+            if (!listaSalva) {
+                return;
+            }
+
+            if (!atual.id) {
+                if (
+                    document.readyState === "complete" &&
+                    Date.now() - paginaCarregadaEm > PRAZO_PACIENTE_NA_CARGA_MS
+                ) {
+                    apagarListaSalva();
+                }
+                return;
+            }
+
+            if (atual.id !== listaSalva.paciente.id) {
+                apagarListaSalva();
+                return;
+            }
+
+            if (
+                !document.querySelector('fieldset[wicketpath="form_dadosReceita"]') ||
+                capturaAtual?.ativa
+            ) {
+                return;
+            }
+
+            const dados = listaSalva;
+            listaSalva = null;
+            restaurarListaSalva(dados);
+        }
+
+        /*
+         * Lista restaurada não tem o prontuário oculto: ele é religado na
+         * primeira vez que uma receita precisa dele.
+         */
+        function religarServidorDeReceitas(item) {
+            sessaoReceitas.abrirAoConectar = item.chave;
+
+            if (sessaoReceitas.religando) {
+                return;
+            }
+
+            sessaoReceitas.religando = true;
+            prepararCaptura({ manterLista: true });
+
+            setTimeout(() => {
+                if (
+                    sessaoReceitas?.restaurada &&
+                    sessaoReceitas.abrirAoConectar === item.chave
+                ) {
+                    sessaoReceitas.religando = false;
+                    sessaoReceitas.abrirAoConectar = null;
+
+                    if (painelDaReceita(item.chave)) {
+                        mostrarErroNoPainel(
+                            item,
+                            "O prontuário não abriu a tempo.",
+                            true
+                        );
+                    }
+                }
+            }, 60000);
         }
 
         function iframeDaSessao() {
@@ -2071,10 +2300,21 @@
         }
 
         function tratarListaRecebida(resultado) {
-            const mesmaSessao = sessaoReceitas?.id === resultado.id;
+            const mesmoId = sessaoReceitas?.id === resultado.id;
+            /* Prontuário religado por baixo de uma lista restaurada. */
+            const herdada =
+                !mesmoId &&
+                Boolean(sessaoReceitas?.restaurada) &&
+                Boolean(sessaoReceitas.paciente?.id) &&
+                sessaoReceitas.paciente.id ===
+                    (resultado.paciente?.id || obterPacienteAtual().id);
+            const mesmaSessao = mesmoId || herdada;
+            const abrirAoConectar = mesmaSessao
+                ? sessaoReceitas.abrirAoConectar
+                : null;
 
             /* Cópia atrasada da lista parcial depois da completa: ignora. */
-            if (resultado.parcial && mesmaSessao && !sessaoReceitas.parcial) {
+            if (resultado.parcial && mesmoId && !sessaoReceitas.parcial) {
                 return;
             }
 
@@ -2131,6 +2371,22 @@
             };
 
             renderizarListaReceitas();
+            salvarListaReceitas();
+
+            /* Receita clicada enquanto o prontuário era religado. */
+            if (abrirAoConectar) {
+                const item = sessaoReceitas.receitas.find(
+                    receita => receita.chave === abrirAoConectar
+                );
+
+                if (item) {
+                    if (painelDaReceita(item.chave)) {
+                        abrirReceitaDaLista(item);
+                    }
+                } else if (resultado.parcial) {
+                    sessaoReceitas.abrirAoConectar = abrirAoConectar;
+                }
+            }
 
             if (!resultado.parcial) {
                 definirEstadoBotao("importado");
@@ -2265,6 +2521,7 @@
                         sessaoReceitas.gruposAbertos.add(nome);
                     }
 
+                    salvarListaReceitas();
                     rotular();
                 });
 
@@ -2377,8 +2634,24 @@
 
             const pronta = sessaoReceitas.cache.get(item.chave);
 
-            if (pronta) {
+            if (pronta && !pronta.restaurada) {
                 preencherPainelReceita(pronta);
+                return;
+            }
+
+            if (pronta) {
+                /* Itens já lidos aparecem na hora; o PDF vem em seguida. */
+                preencherPainelReceita(pronta);
+                const documento = painelDaReceita(item.chave)
+                    ?.querySelector(".tm-celk-pr-documento");
+
+                if (documento) {
+                    documento.textContent = "Carregando o PDF da receita…";
+                }
+            }
+
+            if (!iframeDaSessao() && sessaoReceitas.restaurada) {
+                religarServidorDeReceitas(item);
                 return;
             }
 
@@ -2536,6 +2809,7 @@
                 if (sessaoReceitas) {
                     sessaoReceitas.falhas = sessaoReceitas.falhas || new Set();
                     sessaoReceitas.falhas.add(item.chave);
+                    salvarListaReceitas();
                     renderizarListaReceitas();
                 }
 
@@ -2568,6 +2842,7 @@
 
             sessaoReceitas?.cache.set(item.chave, aberta);
             sessaoReceitas?.falhas?.delete(item.chave);
+            salvarListaReceitas();
 
             /* A receita lida pode mudar de grupo (sem SUS, vencida). */
             renderizarListaReceitas();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CELK Importar Receitas (teste)",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Versão de testes, em extensão, dos userscripts Importar Receitas e Preencher Dispensação.",
   "host_permissions": [
     "https://criciuma.celk.com.br/*"
