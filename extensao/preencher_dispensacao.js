@@ -2536,6 +2536,23 @@
 
         await removerTokenExistente(wrapper);
 
+        /*
+         * Caminho injetado: consulta a mesma fonte de dados do campo e
+         * adiciona o token pela API do tokenInput, o que dispara o onAdd do
+         * CELK (a mesma chamada Wicket de um clique). Se algo não bater,
+         * retorna null e o fluxo de digitar no campo segue como antes.
+         */
+        const injetado = await selecionarTokenPorApi(
+            seletorWrapper,
+            texto,
+            descricao,
+            opcoes
+        );
+
+        if (injetado) {
+            return injetado;
+        }
+
         const entrada = wrapper.querySelector(
             'input[id^="token-input-"], input.autocomplete, input[type="text"]:not([style*="-100"])'
         );
@@ -2644,6 +2661,327 @@
                     : ""
             )
         );
+    }
+
+    function obterEntradaOriginalTokenInput(wrapper, $) {
+        return [...wrapper.querySelectorAll("input")].find(entrada => {
+            try {
+                return Boolean($(entrada).data("settings"));
+            } catch (_) {
+                return false;
+            }
+        }) || null;
+    }
+
+    async function selecionarTokenPorApi(
+        seletorWrapper,
+        texto,
+        descricao,
+        opcoes = {}
+    ) {
+        const $ = window.jQuery;
+
+        if (typeof $ !== "function" || typeof $.fn?.tokenInput !== "function") {
+            return null;
+        }
+
+        const wrapper = document.querySelector(seletorWrapper);
+        const original = wrapper && obterEntradaOriginalTokenInput(wrapper, $);
+
+        if (!original) {
+            return null;
+        }
+
+        const settings = $(original).data("settings") || {};
+        let url = settings.url;
+
+        try {
+            if (typeof url === "function") {
+                url = url.call(original);
+            }
+        } catch (_) {
+            return null;
+        }
+
+        if (!url || typeof url !== "string" || settings.crossDomain) {
+            return null;
+        }
+
+        const propriedade = settings.propertyToSearch || "name";
+        const minimo = Number(settings.minChars) || 1;
+        const desejado = normalizarAutocompleteParaCampo(texto, opcoes);
+        const termos = (
+            opcoes.ehMedicamento
+                ? gerarTermosPesquisaMedicamento(texto)
+                : [normalizarEspacos(texto)]
+        ).filter(termo => termo && termo.length >= minimo);
+
+        for (const termo of termos) {
+            let resultados;
+
+            try {
+                resultados = await consultarFonteTokenInput(
+                    $,
+                    original,
+                    settings,
+                    url,
+                    termo
+                );
+            } catch (erro) {
+                console.warn(
+                    "[CELK Preenchimento] Busca injetada falhou; " +
+                    "usando o campo de pesquisa:",
+                    descricao,
+                    erro?.message || erro
+                );
+                return null;
+            }
+
+            const candidatos = resultados
+                .filter(
+                    item =>
+                        item &&
+                        item.id !== undefined &&
+                        item.id !== null &&
+                        item[propriedade]
+                )
+                .map(item => ({
+                    item,
+                    textContent: textoDoResultadoInjetado(
+                        item,
+                        propriedade,
+                        opcoes
+                    )
+                }));
+
+            if (!candidatos.length) {
+                continue;
+            }
+
+            /*
+             * localizarCandidatoMedicamento pode lançar erro quando há mais
+             * de uma apresentação possível. Esse erro é uma decisão de
+             * segurança, não uma falha técnica: ele sobe ao operador.
+             */
+            const escolhido = opcoes.ehMedicamento
+                ? localizarCandidatoMedicamento(candidatos, texto)
+                : candidatos.find(
+                      candidato =>
+                          normalizarAutocompleteParaCampo(
+                              candidato.textContent,
+                              opcoes
+                          ) === desejado
+                  );
+
+            if (!escolhido) {
+                continue;
+            }
+
+            if (opcoes.ehMedicamento) {
+                const estoque = extrairSituacaoEstoqueDoResultado(
+                    escolhido.textContent
+                );
+
+                if (estoque.semEstoque) {
+                    return {
+                        selecionado: false,
+                        ignoradoSemEstoque: true,
+                        disponivel: estoque.disponivel,
+                        saldoFarmacia: estoque.saldoFarmacia
+                    };
+                }
+            }
+
+            const adicionado = await adicionarTokenInjetado(
+                $,
+                seletorWrapper,
+                original,
+                settings,
+                escolhido.item,
+                texto,
+                opcoes
+            );
+
+            if (adicionado) {
+                console.info(
+                    "[CELK Preenchimento] Selecionado (injetado):",
+                    descricao,
+                    "→",
+                    escolhido.item[propriedade]
+                );
+
+                return {
+                    selecionado: true,
+                    ignoradoSemEstoque: false
+                };
+            }
+
+            return null;
+        }
+
+        return null;
+    }
+
+    function textoDoResultadoInjetado(item, propriedade, opcoes = {}) {
+        const nome = normalizarEspacos(String(item[propriedade] || ""));
+
+        if (!opcoes.ehMedicamento) {
+            return nome;
+        }
+
+        const disponivel =
+            item.estoqueDisponivel ?? item.estoqueUnidade;
+
+        return disponivel === undefined || disponivel === null || disponivel === ""
+            ? nome
+            : `${nome} Estoque Disponível: ${disponivel}`;
+    }
+
+    function consultarFonteTokenInput($, original, settings, url, termo) {
+        return new Promise((resolve, reject) => {
+            const dados = {};
+            dados[settings.queryParam || "q"] = termo;
+
+            $.ajax({
+                url,
+                type: settings.method || "GET",
+                data: dados,
+                dataType: settings.contentType || "json",
+                timeout: 8000,
+                success(resposta) {
+                    let resultados = resposta;
+
+                    try {
+                        if (settings.jsonContainer) {
+                            resultados = resultados?.[settings.jsonContainer];
+                        }
+
+                        if (typeof settings.onResult === "function") {
+                            resultados = settings.onResult.call(
+                                original,
+                                resultados
+                            );
+                        }
+                    } catch (erro) {
+                        reject(erro);
+                        return;
+                    }
+
+                    if (!Array.isArray(resultados)) {
+                        reject(new Error("resposta inesperada"));
+                        return;
+                    }
+
+                    resolve(resultados);
+                },
+                error(_, status, erro) {
+                    reject(new Error(erro || status || "erro na busca"));
+                }
+            });
+        });
+    }
+
+    async function adicionarTokenInjetado(
+        $,
+        seletorWrapper,
+        original,
+        settings,
+        item,
+        texto,
+        opcoes
+    ) {
+        const campo = $(original);
+
+        try {
+            const atuais = campo.tokenInput("get");
+
+            if (Array.isArray(atuais) && atuais.length) {
+                campo.tokenInput("clear");
+                await esperar(300);
+            }
+        } catch (_) {
+            /* versões antigas sem "get": o token já foi removido antes */
+        }
+
+        const espera = aguardarChamadaWicket(
+            typeof settings.onAdd === "function" ? 6000 : 400
+        );
+
+        try {
+            campo.tokenInput("add", item);
+        } catch (erro) {
+            espera.cancelar();
+            console.warn(
+                "[CELK Preenchimento] tokenInput add falhou:",
+                erro?.message || erro
+            );
+            return false;
+        }
+
+        await espera.promessa;
+
+        const confirmado = await aguardarCondicao(() => {
+            const wrapper = document.querySelector(seletorWrapper);
+
+            return Boolean(
+                wrapper &&
+                localizarTokenSelecionado(wrapper, texto, opcoes)
+            );
+        }, 4000);
+
+        if (!confirmado) {
+            const wrapper = document.querySelector(seletorWrapper);
+
+            if (wrapper) {
+                await removerTokenExistente(wrapper);
+            }
+        }
+
+        return confirmado;
+    }
+
+    /*
+     * O onAdd do CELK dispara Wicket.Ajax.post. Os próximos passos (botão
+     * Adicionar, modal do item) dependem dessa resposta, então esperamos
+     * a chamada terminar antes de seguir.
+     */
+    function aguardarChamadaWicket(limiteMs) {
+        const eventos = window.Wicket?.Event;
+        let ativo = true;
+        let resolver;
+        let temporizador;
+
+        const promessa = new Promise(resolve => {
+            resolver = resolve;
+        });
+
+        const concluir = () => {
+            if (!ativo) {
+                return;
+            }
+
+            ativo = false;
+            clearTimeout(temporizador);
+
+            try {
+                eventos?.unsubscribe?.("/ajax/call/complete", concluir);
+            } catch (_) {
+                /* sem unsubscribe nesta versão: a flag já neutraliza */
+            }
+
+            setTimeout(resolver, 150);
+        };
+
+        if (typeof eventos?.subscribe === "function" && limiteMs > 400) {
+            eventos.subscribe("/ajax/call/complete", concluir);
+        }
+
+        temporizador = setTimeout(concluir, limiteMs);
+
+        return {
+            promessa,
+            cancelar: concluir
+        };
     }
 
     function extrairSituacaoEstoqueDoResultado(valor) {

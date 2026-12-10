@@ -28,6 +28,14 @@ Versão em extensão do Chrome dos dois userscripts do Tampermonkey:
 4. **Gerar dispensação** leva a receita para o editor do Preencher
    Dispensação, como antes.
 
+No preenchimento, unidade de origem, profissional e medicamento são
+escolhidos direto pela fonte de dados do campo (a mesma busca que o Celk
+faz ao digitar). O item é adicionado pelo tokenInput, que avisa o Celk como
+num clique, então as validações do servidor continuam valendo. Se a busca
+direta falhar, o Preencher volta sozinho a digitar no campo e escolher na
+lista, como antes. No console aparece "Selecionado (injetado)" quando o
+caminho novo foi usado.
+
 O prontuário fica aberto num quadro oculto enquanto a lista estiver na
 tela. As receitas do Receituário aparecem primeiro; as da Tele Saúde entram
 logo depois. Com a lista na tela, as receitas válidas vão sendo abertas em
