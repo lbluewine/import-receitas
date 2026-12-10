@@ -11,10 +11,17 @@ Versão em extensão do Chrome dos dois userscripts do Tampermonkey:
    sem abrir nenhum PDF: as do Receituário (último ano) e os anexos
    "Receita médica" do Histórico Clínico (Tele Saúde), de qualquer origem e
    com ou sem código — tudo dos **últimos 10 meses**, inclusive vencidas.
-2. Cada receita mostra data, tipo, profissional e validade (só como
-   informação). As que não estão como Prescrito (canceladas etc.) ficam em
-   "mostrar", abaixo da lista. Receitas emitidas no mesmo minuto aparecem
-   cada uma com seu link.
+2. Cada receita mostra só a data e o tipo (o resto aparece ao passar o
+   mouse). Receitas emitidas no mesmo minuto aparecem cada uma com seu link.
+   Conforme as receitas são lidas em segundo plano, vão para grupos
+   recolhidos abaixo da lista:
+   - **sem medicamento fornecido pelo SUS** (nenhum princípio ativo do
+     catálogo);
+   - **vencidas**: só antibiótico (11 dias) ou só controlado (35 dias),
+     contando pela classe do medicamento, não pelo tipo da receita;
+   - **fora de Prescrito** (canceladas, dispensadas…).
+   Receitas com algum medicamento comum ficam na lista principal mesmo
+   depois da validade do tipo, como na prática da farmácia.
 3. Clicar numa receita abre um painel na mesma tela: o PDF à esquerda e os
    dados lidos e os medicamentos à direita. Se o PDF não tiver texto, os
    medicamentos vêm do próprio Receituário.

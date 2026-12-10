@@ -491,6 +491,155 @@
             : null;
     }
 
+    /*
+     * CLASSES COM VALIDADE CURTA
+     *
+     * A validade que vale é a do MEDICAMENTO, não a do tipo da receita:
+     * muitos médicos usam a receita tipo C também para itens comuns.
+     * Antimicrobianos (RDC 20/2011) e controlados (Portaria 344) têm
+     * validade curta; os dias seguem a prática da farmácia.
+     */
+    function regrasDeValidadePorClasse() {
+        return {
+            antimicrobiano: {
+                dias: 11,
+                rotulo: "antibiótico",
+                principios: [
+                    "AMOXICILINA", "AMPICILINA", "AZITROMICINA", "BENZILPENICILINA",
+                    "PENICILINA", "CEFALEXINA", "CEFADROXIL", "CEFUROXIMA",
+                    "CEFTRIAXONA", "CEFACLOR", "CEFALOTINA", "CIPROFLOXACINO",
+                    "LEVOFLOXACINO", "NORFLOXACINO", "MOXIFLOXACINO", "OFLOXACINO",
+                    "CLARITROMICINA", "ERITROMICINA", "CLINDAMICINA", "DOXICICLINA",
+                    "TETRACICLINA", "MINOCICLINA", "SULFAMETOXAZOL", "TRIMETOPRIMA",
+                    "NITROFURANTOINA", "METRONIDAZOL", "SECNIDAZOL", "TINIDAZOL",
+                    "FOSFOMICINA", "GENTAMICINA", "LINEZOLIDA"
+                ]
+            },
+            controlado: {
+                dias: 35,
+                rotulo: "controlado",
+                principios: [
+                    /* A1, A2, A3 */
+                    "MORFINA", "METADONA", "OXICODONA", "FENTANIL", "CODEINA",
+                    "TRAMADOL", "METILFENIDATO", "LISDEXANFETAMINA",
+                    /* B1 */
+                    "CLONAZEPAM", "DIAZEPAM", "ALPRAZOLAM", "LORAZEPAM",
+                    "BROMAZEPAM", "MIDAZOLAM", "NITRAZEPAM", "CLOBAZAM",
+                    "FLUNITRAZEPAM", "CLORDIAZEPOXIDO", "ZOLPIDEM", "FENOBARBITAL",
+                    /* C1 */
+                    "AMITRIPTILINA", "NORTRIPTILINA", "IMIPRAMINA", "CLOMIPRAMINA",
+                    "FLUOXETINA", "SERTRALINA", "PAROXETINA", "CITALOPRAM",
+                    "ESCITALOPRAM", "VENLAFAXINA", "DESVENLAFAXINA", "DULOXETINA",
+                    "BUPROPIONA", "TRAZODONA", "MIRTAZAPINA", "AGOMELATINA",
+                    "HALOPERIDOL", "CLORPROMAZINA", "LEVOMEPROMAZINA", "RISPERIDONA",
+                    "QUETIAPINA", "OLANZAPINA", "ARIPIPRAZOL", "ZIPRASIDONA",
+                    "PERICIAZINA", "TIORIDAZINA", "CLOZAPINA", "LITIO", "BIPERIDENO",
+                    "TRIEXIFENIDIL", "CARBAMAZEPINA", "OXCARBAZEPINA", "FENITOINA",
+                    "VALPROICO", "VALPROATO", "DIVALPROATO", "LAMOTRIGINA",
+                    "TOPIRAMATO", "GABAPENTINA", "PREGABALINA", "PRIMIDONA",
+                    "VIGABATRINA", "LEVETIRACETAM"
+                ]
+            }
+        };
+    }
+
+    /* "antimicrobiano", "controlado" ou null (medicamento comum). */
+    function classeDeValidadeDoMedicamento(nome) {
+        const normalizado = normalizarNomeMedicamentoCatalogo(nome);
+
+        if (!normalizado) {
+            return null;
+        }
+
+        /* Uso tópico (pomada, creme, colírio...) não tem a validade curta. */
+        if (/\b(?:CREME|POMADA|GEL|COLIRIO|OFTALM\w*|VAGINAL|TOPIC\w*|LOCAO|DERMATOL\w*)\b/.test(normalizado)) {
+            return null;
+        }
+
+        const palavras = new Set(normalizado.split(/[^A-Z]+/).filter(Boolean));
+
+        for (const [classe, regra] of Object.entries(regrasDeValidadePorClasse())) {
+            if (regra.principios.some(principio => palavras.has(principio))) {
+                return classe;
+            }
+        }
+
+        return null;
+    }
+
+    /*
+     * O princípio ativo é fornecido pelo SUS (em qualquer dose)? É mais
+     * tolerante que localizarMedicamentoNoCatalogo de propósito: errar aqui
+     * esconde a receita, então na dúvida responde que sim.
+     */
+    function principioFornecidoPeloSUS(nome) {
+        if (localizarMedicamentoNoCatalogo(nome)) {
+            return true;
+        }
+
+        const { principio } = separarPrincipioEDose(
+            normalizarNomeMedicamentoCatalogo(nome)
+        );
+
+        if (!principio || principio.length < 4) {
+            return true;
+        }
+
+        const primeira = principio.split(" ")[0];
+
+        return obterIndiceCatalogo().some(item =>
+            item.principio === principio ||
+            (primeira.length >= 5 && item.principio.split(" ")[0] === primeira)
+        );
+    }
+
+    /*
+     * Categoria na lista: "principal", "sem_sus", "vencida" ou "inativa".
+     * Sem os medicamentos (receita ainda não lida), fica na principal.
+     */
+    function classificarReceitaDaLista(item, medicamentos) {
+        if (!item.ativa) {
+            return { categoria: "inativa", motivo: item.situacao || "Fora de Prescrito" };
+        }
+
+        const lidos = (medicamentos || []).filter(m => normalizarEspacos(m?.nome));
+
+        if (!lidos.length) {
+            return { categoria: "principal", motivo: "" };
+        }
+
+        const regras = regrasDeValidadePorClasse();
+        const classes = lidos.map(m => classeDeValidadeDoMedicamento(m.nome));
+        const data = converterDataReceita(item.dataHora);
+
+        if (data && classes.every(Boolean)) {
+            const dias = Math.max(...classes.map(classe => regras[classe].dias));
+            const limite = new Date(data);
+            limite.setDate(limite.getDate() + dias);
+            const hoje = new Date();
+            hoje.setHours(0, 0, 0, 0);
+
+            if (hoje > limite) {
+                const rotulos = [...new Set(classes.map(c => regras[c].rotulo))].join(" e ");
+                return {
+                    categoria: "vencida",
+                    motivo:
+                        `Só ${rotulos} (${dias} dias): vencida em ` +
+                        limite.toLocaleDateString("pt-BR")
+                };
+            }
+        }
+
+        if (!lidos.some(m => principioFornecidoPeloSUS(m.nome))) {
+            return {
+                categoria: "sem_sus",
+                motivo: "Nenhum medicamento fornecido pelo SUS"
+            };
+        }
+
+        return { categoria: "principal", motivo: "" };
+    }
+
     function contarItensFornecidos(medicamentos) {
         const encontrados = [];
 
@@ -1976,7 +2125,9 @@
                 avisos: resultado.avisos || [],
                 parcial: Boolean(resultado.parcial),
                 /* Receitas já abertas/pré-carregadas continuam valendo. */
-                cache: mesmaSessao ? sessaoReceitas.cache : new Map()
+                cache: mesmaSessao ? sessaoReceitas.cache : new Map(),
+                falhas: mesmaSessao ? sessaoReceitas.falhas : new Set(),
+                gruposAbertos: mesmaSessao ? sessaoReceitas.gruposAbertos : new Set()
             };
 
             renderizarListaReceitas();
@@ -2023,11 +2174,19 @@
                 painel.appendChild(aviso);
             }
 
-            const principais = receitas.filter(receitaVisivelNaLista);
-            const outras = receitas.filter(
-                item => !receitaVisivelNaLista(item)
-            );
+            const grupos = { principal: [], sem_sus: [], vencida: [], inativa: [] };
 
+            for (const item of receitas) {
+                const lida = sessaoReceitas.cache.get(item.chave);
+                const classificacao = classificarReceitaDaLista(
+                    item,
+                    lida?.receita?.medicamentos
+                );
+                item.motivoCategoria = classificacao.motivo;
+                grupos[classificacao.categoria].push(item);
+            }
+
+            const principais = grupos.principal;
             const lista = document.createElement("div");
             lista.className = "tm-celk-lr-lista";
 
@@ -2048,31 +2207,69 @@
                 painel.appendChild(carregando);
             }
 
-            if (outras.length) {
+            /*
+             * As receitas ativas são lidas em segundo plano depois que a
+             * lista aparece; conforme chegam, mudam de grupo.
+             */
+            const pendentes = receitas.filter(
+                item =>
+                    item.ativa &&
+                    !sessaoReceitas.cache.has(item.chave) &&
+                    !sessaoReceitas.falhas?.has(item.chave)
+            ).length;
+            const ativas = receitas.filter(item => item.ativa).length;
+
+            if (pendentes && !sessaoReceitas.parcial) {
+                const organizando = document.createElement("div");
+                organizando.className = "tm-celk-lr-progresso";
+                organizando.textContent =
+                    `Organizando: ${ativas - pendentes} de ${ativas} receitas lidas…`;
+                painel.appendChild(organizando);
+            }
+
+            const titulos = {
+                sem_sus: "sem medicamento fornecido pelo SUS",
+                vencida: "vencidas (só antibiótico ou controlado)",
+                inativa: "fora de Prescrito (canceladas, dispensadas…)"
+            };
+
+            sessaoReceitas.gruposAbertos = sessaoReceitas.gruposAbertos || new Set();
+
+            for (const nome of ["sem_sus", "vencida", "inativa"]) {
+                const itens = grupos[nome];
+
+                if (!itens.length) {
+                    continue;
+                }
+
                 const alternador = document.createElement("button");
                 alternador.type = "button";
                 alternador.className = "tm-celk-sem-item-botao";
 
-                const listaOutras = document.createElement("div");
-                listaOutras.className = "tm-celk-lr-lista";
-                listaOutras.hidden = true;
-                outras.forEach(item =>
-                    listaOutras.appendChild(montarItemLista(item))
-                );
+                const listaGrupo = document.createElement("div");
+                listaGrupo.className = "tm-celk-lr-lista tm-celk-lr-lista-grupo";
+                listaGrupo.hidden = !sessaoReceitas.gruposAbertos.has(nome);
+                itens.forEach(item => listaGrupo.appendChild(montarItemLista(item)));
 
                 const rotular = () => {
                     alternador.textContent =
-                        `${outras.length} fora de Prescrito (canceladas, dispensadas…) — ` +
-                        (listaOutras.hidden ? "mostrar" : "ocultar");
+                        `${listaGrupo.hidden ? "▸" : "▾"} ${itens.length} ${titulos[nome]}`;
                 };
 
                 alternador.addEventListener("click", () => {
-                    listaOutras.hidden = !listaOutras.hidden;
+                    listaGrupo.hidden = !listaGrupo.hidden;
+
+                    if (listaGrupo.hidden) {
+                        sessaoReceitas.gruposAbertos.delete(nome);
+                    } else {
+                        sessaoReceitas.gruposAbertos.add(nome);
+                    }
+
                     rotular();
                 });
 
                 rotular();
-                painel.append(alternador, listaOutras);
+                painel.append(alternador, listaGrupo);
             }
 
             referencia.parentNode.insertBefore(painel, referencia);
@@ -2113,11 +2310,10 @@
                 item.tipoReceita,
                 item.origemReceita === "tele_saude" ? "Tele Saúde" : item.profissional,
                 item.descricao,
-                !item.ativa
-                    ? item.situacao
-                    : item.estadoValidade === "vencida"
-                      ? `Vencida em ${item.validadeAte}`
-                      : item.rotuloValidade
+                item.motivoCategoria ||
+                    (item.estadoValidade === "vencida"
+                        ? `Vencida em ${item.validadeAte}`
+                        : item.rotuloValidade)
             ].filter(Boolean).join(" — ");
 
             botao.addEventListener("click", () => abrirReceitaDaLista(item));
@@ -2337,6 +2533,12 @@
             );
 
             if (!dados.sucesso) {
+                if (sessaoReceitas) {
+                    sessaoReceitas.falhas = sessaoReceitas.falhas || new Set();
+                    sessaoReceitas.falhas.add(item.chave);
+                    renderizarListaReceitas();
+                }
+
                 if (doPedido) {
                     mostrarErroNoPainel(item, dados.erro || "Falha ao abrir.", true);
                 }
@@ -2365,9 +2567,10 @@
             };
 
             sessaoReceitas?.cache.set(item.chave, aberta);
-            document
-                .querySelector(`.tm-celk-lr-item[data-chave="${escapeCss(item.chave)}"]`)
-                ?.classList.add("tm-celk-lr-aberta");
+            sessaoReceitas?.falhas?.delete(item.chave);
+
+            /* A receita lida pode mudar de grupo (sem SUS, vencida). */
+            renderizarListaReceitas();
 
             if (doPedido) {
                 preencherPainelReceita(aberta);
@@ -3314,26 +3517,49 @@
                     color: #666;
                     font-size: 12px;
                 }
+                /*
+                 * !important: o CSS do CELK dá altura fixa e line-height a
+                 * <button>, e o tipo da receita vazava para fora do cartão.
+                 */
                 .tm-celk-lr-item {
-                    display: inline-flex;
-                    flex-direction: column;
-                    align-items: flex-start;
-                    gap: 2px;
-                    min-width: 108px;
-                    padding: 6px 10px;
-                    border: 1px solid #90caf9;
-                    border-radius: 6px;
-                    background: #fff;
-                    color: #0d47a1;
-                    font: 12px "Segoe UI", Tahoma, sans-serif;
+                    display: inline-flex !important;
+                    flex-direction: column !important;
+                    align-items: flex-start !important;
+                    justify-content: center !important;
+                    gap: 2px !important;
+                    width: auto !important;
+                    min-width: 112px !important;
+                    height: auto !important;
+                    min-height: 0 !important;
+                    margin: 0 !important;
+                    padding: 6px 10px !important;
+                    border: 1px solid #90caf9 !important;
+                    border-radius: 6px !important;
+                    background: #fff !important;
+                    background-image: none !important;
+                    box-shadow: none !important;
+                    color: #0d47a1 !important;
+                    font: 12px/1.3 "Segoe UI", Tahoma, sans-serif !important;
+                    text-shadow: none !important;
+                    text-align: left !important;
+                    white-space: nowrap !important;
+                    overflow: visible !important;
                     cursor: pointer;
-                    text-align: left;
+                }
+                .tm-celk-lr-item > span {
+                    display: block !important;
+                    line-height: 1.3 !important;
+                }
+                .tm-celk-lr-progresso {
+                    margin: 2px 0 6px;
+                    color: #546e7a;
+                    font-size: 11px;
+                }
+                .tm-celk-lr-lista-grupo {
+                    opacity: 0.8;
                 }
                 .tm-celk-lr-item:hover {
-                    background: #e3f2fd;
-                }
-                .tm-celk-lr-item.tm-celk-lr-aberta {
-                    border-color: #2e7d32;
+                    background: #e3f2fd !important;
                 }
                 .tm-celk-lr-data {
                     font-weight: bold;
