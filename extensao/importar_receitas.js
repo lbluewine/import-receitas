@@ -2658,13 +2658,19 @@
                     const viewport = pagina.getViewport({
                         scale: largura / base.width
                     });
+                    const folha = document.createElement("div");
+                    folha.className = "tm-celk-pr-folha";
+                    folha.style.width = `${Math.floor(viewport.width)}px`;
+                    folha.style.height = `${Math.floor(viewport.height)}px`;
+
                     const canvas = document.createElement("canvas");
                     canvas.className = "tm-celk-pr-pagina";
                     canvas.width = Math.floor(viewport.width * escalaTela);
                     canvas.height = Math.floor(viewport.height * escalaTela);
                     canvas.style.width = `${Math.floor(viewport.width)}px`;
                     canvas.style.height = `${Math.floor(viewport.height)}px`;
-                    container.appendChild(canvas);
+                    folha.appendChild(canvas);
+                    container.appendChild(folha);
 
                     await pagina.render({
                         canvasContext: canvas.getContext("2d"),
@@ -2673,9 +2679,38 @@
                             ? [escalaTela, 0, 0, escalaTela, 0, 0]
                             : null
                     }).promise;
+
+                    await adicionarCamadaDeTexto(biblioteca, pagina, viewport, folha);
                 }
             } finally {
                 pdf.destroy().catch(() => {});
+            }
+        }
+
+        /*
+         * Texto selecionável: a camada de texto do PDF.js fica transparente
+         * por cima da imagem, nas mesmas posições. Vem depois do desenho e
+         * leva poucos milissegundos; se falhar, a página continua visível.
+         */
+        async function adicionarCamadaDeTexto(biblioteca, pagina, viewport, folha) {
+            if (typeof biblioteca.renderTextLayer !== "function") {
+                return;
+            }
+
+            try {
+                const camada = document.createElement("div");
+                camada.className = "tm-celk-pr-camada-texto";
+                camada.style.setProperty("--scale-factor", String(viewport.scale));
+                folha.appendChild(camada);
+
+                await biblioteca.renderTextLayer({
+                    textContentSource: await pagina.getTextContent(),
+                    container: camada,
+                    viewport,
+                    textDivs: []
+                }).promise;
+            } catch (erro) {
+                console.warn("[CELK TM] Camada de texto do PDF indisponível:", erro);
             }
         }
 
@@ -3382,9 +3417,8 @@
                 }
                 .tm-celk-pr-pagina {
                     display: block;
-                    margin: 0 auto 12px;
+                    margin: 0;
                     background: #fff;
-                    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
                 }
                 .tm-celk-pr-texto {
                     margin: 0;
@@ -3419,21 +3453,76 @@
                     background: #ffebee;
                     color: #b71c1c;
                 }
+                /*
+                 * Cores com !important: o CSS do CELK estiliza <button> e
+                 * deixava fundo e letra quase da mesma cor.
+                 */
+                .tm-celk-pr-folha {
+                    position: relative;
+                    flex: none;
+                    margin: 0 auto 12px;
+                    background: #fff;
+                    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+                }
+                .tm-celk-pr-folha canvas {
+                    display: block;
+                }
+                .tm-celk-pr-camada-texto {
+                    position: absolute;
+                    inset: 0;
+                    overflow: hidden;
+                    line-height: 1;
+                    text-align: initial;
+                    -webkit-text-size-adjust: none;
+                    forced-color-adjust: none;
+                    transform-origin: 0 0;
+                    z-index: 2;
+                }
+                .tm-celk-pr-camada-texto span,
+                .tm-celk-pr-camada-texto br {
+                    color: transparent;
+                    position: absolute;
+                    white-space: pre;
+                    cursor: text;
+                    transform-origin: 0% 0%;
+                }
+                .tm-celk-pr-camada-texto ::selection {
+                    background: rgba(21, 101, 192, 0.3);
+                    color: transparent;
+                }
+                .tm-celk-pr-fundo [hidden] {
+                    display: none !important;
+                }
                 .tm-celk-pr-rodape button {
-                    padding: 7px 14px;
-                    border-radius: 4px;
-                    border: 1px solid #999;
-                    background: #f5f5f5;
+                    padding: 7px 14px !important;
+                    border-radius: 4px !important;
+                    border: 1px solid #546e7a !important;
+                    background: #fff !important;
+                    background-image: none !important;
+                    color: #263238 !important;
+                    font: 600 13px "Segoe UI", Tahoma, sans-serif !important;
+                    text-shadow: none !important;
+                    opacity: 1 !important;
                     cursor: pointer;
                 }
+                .tm-celk-pr-rodape button:hover {
+                    background: #eceff1 !important;
+                }
+                .tm-celk-pr-rodape button[data-acao="tentar"] {
+                    border-color: #1565c0 !important;
+                    color: #1565c0 !important;
+                }
                 .tm-celk-pr-rodape button.tm-celk-botao-editar {
-                    border-color: #1b5e20;
-                    background: #2e7d32;
-                    color: #fff;
-                    font-weight: bold;
+                    border-color: #1b5e20 !important;
+                    background: #2e7d32 !important;
+                    color: #fff !important;
+                    font-weight: bold !important;
+                }
+                .tm-celk-pr-rodape button.tm-celk-botao-editar:hover {
+                    background: #1b5e20 !important;
                 }
                 .tm-celk-pr-rodape button:disabled {
-                    opacity: 0.5;
+                    opacity: 0.5 !important;
                     cursor: default;
                 }
             `;
@@ -8061,11 +8150,19 @@
                             largura: Number(item.width || 0)
                         };
                     });
+                /*
+                 * Só as receitas em duas vias lado a lado (página deitada)
+                 * são divididas ao meio. Numa receita em pé, dividir cortava
+                 * "CLORPROMAZINA 25 MG | ORAL" no meio e nada era reconhecido.
+                 */
                 const meio = viewport.width / 2;
-                const colunas = [
-                    itens.filter(item => item.x < meio),
-                    itens.filter(item => item.x >= meio)
-                ];
+                const duasVias = viewport.width > viewport.height;
+                const colunas = duasVias
+                    ? [
+                          itens.filter(item => item.x < meio),
+                          itens.filter(item => item.x >= meio)
+                      ]
+                    : [itens];
 
                 const medicamentosPorColuna = [];
 
@@ -8713,7 +8810,9 @@
         };
 
         for (const original of linhas) {
-            const linha = normalizarLinhaPDF(original);
+            const linha = removerColunaDireitaCelk(
+                normalizarLinhaPDF(original)
+            );
 
             if (!linha) {
                 continue;
@@ -8791,7 +8890,36 @@
         }
 
         finalizarAtual();
-        return medicamentos;
+
+        /*
+         * O formato do CELK sempre traz o rótulo de quantidade. Sem nenhum,
+         * não é este formato: uma frase terminada em "oral" ("soro de
+         * reidratação oral") virava medicamento numa receita livre.
+         */
+        return medicamentos.some(item => item.quantidade)
+            ? medicamentos
+            : [];
+    }
+
+    /*
+     * Na receita em pé o CELK põe à direita "Uso Contínuo", "Protocolo:" e
+     * "Órgão Aprovador:", que caem na mesma linha do medicamento ou da
+     * posologia ("ENALAPRIL 10MG ORAL Uso Contínuo").
+     */
+    function removerColunaDireitaCelk(linha) {
+        let resultado = linha;
+        let anterior;
+
+        do {
+            anterior = resultado;
+            resultado = normalizarEspacos(
+                resultado
+                    .replace(/(?:^|\s+)(?:PROTOCOLO|[ÓO]RG[ÃA]O\s+APROVADOR)\s*:.*$/i, "")
+                    .replace(/\s+USO\s+CONT[ÍI]NUO\s*$/i, "")
+            );
+        } while (resultado !== anterior);
+
+        return resultado;
     }
 
     function interpretarMedicamentosDoPDF(linhas) {
