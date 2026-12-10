@@ -4236,6 +4236,7 @@
         `;
 
         document.head.appendChild(estilo);
+        adotarFolhaDeEstilo(estilo.textContent);
     }
 
     function limparRegistroProfissional(valor) {
@@ -4352,4 +4353,22 @@
 
         return null;
     }
+    /*
+     * O CSP do Celk barra <style> inserido pela página. Uma folha criada
+     * pelo CSSOM (adoptedStyleSheets) não passa por essa regra, então o
+     * visual é aplicado pelos dois caminhos: vale o que o navegador aceitar.
+     */
+    function adotarFolhaDeEstilo(css) {
+        try {
+            const folha = new CSSStyleSheet();
+            folha.replaceSync(String(css || ""));
+            document.adoptedStyleSheets = [
+                ...document.adoptedStyleSheets,
+                folha
+            ];
+        } catch (erro) {
+            console.warn("[CELK TM] Folha de estilo não aplicada:", erro);
+        }
+    }
+
 })();

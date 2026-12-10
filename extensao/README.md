@@ -2,8 +2,25 @@
 
 Versão em extensão do Chrome dos dois userscripts do Tampermonkey:
 
-- `importar_receitas.js` — cópia de "CELK — Importar Receitas" (1.9.0)
-- `preencher_dispensacao.js` — cópia de "CELK — Preencher Dispensação" (0.11.0)
+- `importar_receitas.js` — baseado em "CELK — Importar Receitas" (1.9.0)
+- `preencher_dispensacao.js` — baseado em "CELK — Preencher Dispensação" (0.11.0)
+
+## Como funciona (0.2)
+
+1. **Importar Receitas** lista as receitas do paciente em poucos segundos,
+   sem abrir nenhum PDF: as do Receituário (último ano) e os anexos
+   "Receita médica" do Histórico Clínico (Tele Saúde), de qualquer origem e
+   com ou sem código.
+2. Cada receita mostra data, tipo, profissional e validade. As vencidas e as
+   que não estão como Prescrito ficam em "mostrar", abaixo da lista.
+3. Clicar numa receita abre um painel na mesma tela: o PDF à esquerda e os
+   dados lidos e os medicamentos à direita. Se o PDF não tiver texto, os
+   medicamentos vêm do próprio Receituário.
+4. **Gerar dispensação** leva a receita para o editor do Preencher
+   Dispensação, como antes.
+
+O prontuário fica aberto num quadro oculto enquanto a lista estiver na
+tela, por isso cada receita abre em cerca de 1 segundo.
 
 Rodam no contexto da página (`world: MAIN`), como o `@inject-into page` dos
 userscripts. O PDF.js 3.11.174 vem junto em `lib/` (pdfjs-dist, licença

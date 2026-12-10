@@ -506,6 +506,7 @@
     }
 
     let prazoFinalAuxiliar = 0;
+    let tempoRelatorioMs = TEMPO_RELATORIO_PDF_MS;
     let ultimoProgressoPublicado = 0;
 
     /*
@@ -526,6 +527,14 @@
             detalhe
         });
     }
+
+    /* Lista rápida: servidor de receitas sob demanda (iframe). */
+    const TEMPO_ABRIR_RECEITA_MS = 30000;
+    const TEMPO_RELATORIO_SOB_DEMANDA_MS = 15000;
+    const MAX_TENTATIVAS_COMANDO = 3;
+
+    let comandoEmExecucao = null;
+    let proximoComando = null;
 
     if (ehGuiaAuxiliarDoProntuario()) {
         iniciarGuiaAuxiliar();
@@ -1073,6 +1082,7 @@
                 return;
             }
 
+            encerrarSessaoReceitas();
             encerrarCapturaAnterior();
             definirEstadoBotao("importando");
 
@@ -1113,6 +1123,11 @@
                 `tm_celk_receitas_solicitacao_${idSolicitacao}`,
                 JSON.stringify({
                     id: idSolicitacao,
+                    /*
+                     * Lista rápida: o prontuário só lista as receitas e fica
+                     * aberto para abrir cada uma sob demanda.
+                     */
+                    modo: "lista",
                     paciente,
                     criadaEm: iniciadaEm,
                     prazoFinal: limiteAbsolutoIframe
@@ -1385,6 +1400,8 @@
         }
 
         function instalarRecebedorDeResultados() {
+            instalarRecebedorDoProntuario();
+
             window.addEventListener("storage", evento => {
                 if (evento.key !== CHAVE_RESULTADO || !evento.newValue) {
                     return;
@@ -1419,6 +1436,11 @@
             if (resultado.tipo === "progresso") {
                 ultimoProgressoIframe = Date.now();
                 armarWatchdogIframe(resultado.id);
+                return;
+            }
+
+            if (resultado.tipo === "lista" && resultado.sucesso) {
+                tratarListaRecebida(resultado);
                 return;
             }
 
@@ -1543,7 +1565,7 @@
                 return false;
             }
 
-            const registros = await obterHistoricoDispensacoes();
+            const registros = await obterHistoricoDispensacoesMemo();
 
             if (!registros.length) {
                 return false;
@@ -1850,6 +1872,719 @@
                         ),
                     2500
                 );
+            }
+        }
+
+        /* -------------------------------------------------------------- */
+        /* LISTA RÁPIDA E PAINEL DA RECEITA (dispensação)                 */
+        /* -------------------------------------------------------------- */
+
+        const ID_PAINEL_RECEITA = "tm-celk-painel-receita";
+        const TEMPO_ESPERA_RECEITA_MS = 40000;
+        const INTERVALO_REENVIO_PEDIDO_MS = 1500;
+
+        let sessaoReceitas = null;
+        let pedidoReceita = null;
+        let historicoDispensacoesPromessa = null;
+
+        /* O histórico de dispensações é consultado uma vez por lista. */
+        function obterHistoricoDispensacoesMemo() {
+            if (!historicoDispensacoesPromessa) {
+                historicoDispensacoesPromessa =
+                    obterHistoricoDispensacoes().catch(() => []);
+            }
+
+            return historicoDispensacoesPromessa;
+        }
+
+        function encerrarSessaoReceitas() {
+            cancelarPedidoReceita();
+            document.getElementById(ID_PAINEL_RECEITA)?.remove();
+
+            if (sessaoReceitas) {
+                localStorage.removeItem(
+                    `tm_celk_receitas_solicitacao_${sessaoReceitas.id}`
+                );
+            }
+
+            sessaoReceitas = null;
+            historicoDispensacoesPromessa = null;
+        }
+
+        function iframeDaSessao() {
+            return sessaoReceitas
+                ? document.getElementById(
+                    `tm-celk-iframe-receitas-${sessaoReceitas.id}`
+                )
+                : null;
+        }
+
+        function tratarListaRecebida(resultado) {
+            limparTemporizadores();
+            liberarTelaDispensacao();
+            solicitacaoPendenteId = null;
+            ultimoProgressoIframe = 0;
+            limiteAbsolutoIframe = 0;
+            localStorage.removeItem(CHAVE_RESULTADO);
+
+            const pacienteAtual = obterPacienteAtual();
+
+            if (
+                resultado.paciente?.id &&
+                pacienteAtual.id &&
+                resultado.paciente.id !== pacienteAtual.id
+            ) {
+                removerIframeAuxiliar(resultado.id);
+                mostrarStatus(
+                    "As receitas recebidas pertencem ao paciente anterior.",
+                    true
+                );
+                return;
+            }
+
+            registrarDiagnosticoNoConsole(resultado.diagnostico);
+
+            for (const aviso of resultado.avisos || []) {
+                console.warn("[CELK TM]", aviso);
+            }
+
+            sessaoReceitas = {
+                id: resultado.id,
+                paciente: resultado.paciente || pacienteAtual,
+                receitas: Array.isArray(resultado.receitas)
+                    ? resultado.receitas
+                    : [],
+                avisos: resultado.avisos || [],
+                cache: new Map()
+            };
+
+            renderizarListaReceitas();
+            definirEstadoBotao("importado");
+
+            /* Em segundo plano: marca a próxima dispensação dos itens. */
+            obterHistoricoDispensacoesMemo();
+        }
+
+        function receitaVisivelNaLista(item) {
+            return item.ativa && item.estadoValidade !== "vencida";
+        }
+
+        function renderizarListaReceitas() {
+            document.getElementById(ID_PAINEL)?.remove();
+
+            const referencia = document.querySelector(
+                'fieldset[wicketpath="form_dadosReceita"]'
+            );
+
+            if (!referencia || !sessaoReceitas) {
+                return;
+            }
+
+            const { receitas, paciente, avisos } = sessaoReceitas;
+            const painel = document.createElement("section");
+            painel.id = ID_PAINEL;
+
+            const titulo = document.createElement("div");
+            titulo.className = "tm-celk-receitas-titulo";
+            titulo.textContent = paciente?.nome
+                ? `Receitas — ${paciente.nome}`
+                : "Receitas";
+            painel.appendChild(titulo);
+
+            if (avisos.length) {
+                const aviso = document.createElement("div");
+                aviso.className = "tm-celk-lr-aviso";
+                aviso.textContent =
+                    "Parte do prontuário não carregou: " + avisos.join(" · ");
+                painel.appendChild(aviso);
+            }
+
+            const principais = receitas.filter(receitaVisivelNaLista);
+            const outras = receitas.filter(
+                item => !receitaVisivelNaLista(item)
+            );
+
+            const lista = document.createElement("div");
+            lista.className = "tm-celk-lr-lista";
+
+            if (!principais.length) {
+                const vazio = document.createElement("div");
+                vazio.className = "tm-celk-lr-vazio";
+                vazio.textContent = "Nenhuma receita válida encontrada.";
+                lista.appendChild(vazio);
+            }
+
+            principais.forEach(item => lista.appendChild(montarItemLista(item)));
+            painel.appendChild(lista);
+
+            if (outras.length) {
+                const alternador = document.createElement("button");
+                alternador.type = "button";
+                alternador.className = "tm-celk-sem-item-botao";
+
+                const listaOutras = document.createElement("div");
+                listaOutras.className = "tm-celk-lr-lista";
+                listaOutras.hidden = true;
+                outras.forEach(item =>
+                    listaOutras.appendChild(montarItemLista(item))
+                );
+
+                const rotular = () => {
+                    alternador.textContent =
+                        `${outras.length} vencida(s) ou fora de Prescrito — ` +
+                        (listaOutras.hidden ? "mostrar" : "ocultar");
+                };
+
+                alternador.addEventListener("click", () => {
+                    listaOutras.hidden = !listaOutras.hidden;
+                    rotular();
+                });
+
+                rotular();
+                painel.append(alternador, listaOutras);
+            }
+
+            referencia.parentNode.insertBefore(painel, referencia);
+        }
+
+        function montarItemLista(item) {
+            const botao = document.createElement("button");
+            botao.type = "button";
+            botao.className = "tm-celk-lr-item";
+            botao.dataset.chave = item.chave;
+
+            const partes = [
+                ["tm-celk-lr-data", item.dataHora ? item.dataHora.slice(0, 10) : "Sem data"],
+                ["tm-celk-lr-tipo", item.tipoReceita || "Tipo não informado"],
+                [
+                    "tm-celk-lr-prof",
+                    item.origemReceita === "tele_saude"
+                        ? "Tele Saúde"
+                        : simplificarProfissionalDoCard(item.profissional)
+                ]
+            ];
+
+            for (const [classe, texto] of partes) {
+                const span = document.createElement("span");
+                span.className = classe;
+                span.textContent = texto;
+                botao.appendChild(span);
+            }
+
+            const selo = document.createElement("span");
+            selo.className = "tm-celk-lr-selo";
+
+            if (!item.ativa) {
+                selo.classList.add("tm-celk-lr-selo-off");
+                selo.textContent = item.situacao || "Inativa";
+            } else if (item.estadoValidade === "vencida") {
+                selo.classList.add("tm-celk-lr-selo-off");
+                selo.textContent = `Vencida em ${item.validadeAte}`;
+            } else if (item.estadoValidade === "valida") {
+                selo.textContent = `Até ${item.validadeAte}`;
+            } else {
+                selo.classList.add("tm-celk-lr-selo-conferir");
+                selo.textContent = "Conferir validade";
+            }
+
+            botao.appendChild(selo);
+            botao.title = [
+                item.dataHora,
+                item.tipoReceita,
+                item.profissional,
+                item.descricao,
+                item.rotuloValidade
+            ].filter(Boolean).join(" — ");
+
+            botao.addEventListener("click", () => abrirReceitaDaLista(item));
+            return botao;
+        }
+
+        /* ---------- pedido ao prontuário escondido ---------- */
+
+        function cancelarPedidoReceita() {
+            if (!pedidoReceita) {
+                return;
+            }
+
+            clearTimeout(pedidoReceita.timeout);
+            clearInterval(pedidoReceita.reenvio);
+            pedidoReceita = null;
+        }
+
+        function enviarPedidoReceita() {
+            const iframe = iframeDaSessao();
+
+            if (!pedidoReceita || !iframe?.contentWindow) {
+                return;
+            }
+
+            try {
+                iframe.contentWindow.postMessage(
+                    {
+                        tipo: "tm-celk-abrir-receita",
+                        idComando: pedidoReceita.idComando,
+                        chave: pedidoReceita.chave
+                    },
+                    location.origin
+                );
+            } catch (erro) {
+                console.warn("[CELK TM] Pedido não enviado:", erro);
+            }
+        }
+
+        function abrirReceitaDaLista(item) {
+            if (!sessaoReceitas) {
+                return;
+            }
+
+            const pacienteAtual = obterPacienteAtual();
+
+            abrirPainelReceita(item);
+
+            if (
+                sessaoReceitas.paciente?.id &&
+                pacienteAtual.id &&
+                sessaoReceitas.paciente.id !== pacienteAtual.id
+            ) {
+                mostrarErroNoPainel(
+                    item,
+                    "O paciente da tela mudou. Clique em Importar Receitas de novo.",
+                    false
+                );
+                return;
+            }
+
+            const pronta = sessaoReceitas.cache.get(item.chave);
+
+            if (pronta) {
+                preencherPainelReceita(pronta);
+                return;
+            }
+
+            if (!iframeDaSessao()) {
+                mostrarErroNoPainel(
+                    item,
+                    "O prontuário foi fechado. Clique em Importar Receitas de novo.",
+                    false
+                );
+                return;
+            }
+
+            cancelarPedidoReceita();
+
+            pedidoReceita = {
+                idComando:
+                    Date.now() + "_" + Math.random().toString(36).slice(2, 8),
+                chave: item.chave,
+                item,
+                recebido: false,
+                inicio: performance.now()
+            };
+
+            pedidoReceita.timeout = setTimeout(() => {
+                const pedido = pedidoReceita;
+                cancelarPedidoReceita();
+                mostrarErroNoPainel(
+                    pedido.item,
+                    "A receita não abriu em 40 segundos.",
+                    true
+                );
+            }, TEMPO_ESPERA_RECEITA_MS);
+
+            /*
+             * O prontuário pode estar no meio de uma recarga e perder a
+             * mensagem: reenvia até ele confirmar o recebimento.
+             */
+            pedidoReceita.reenvio = setInterval(() => {
+                if (pedidoReceita?.recebido) {
+                    clearInterval(pedidoReceita.reenvio);
+                    return;
+                }
+
+                enviarPedidoReceita();
+            }, INTERVALO_REENVIO_PEDIDO_MS);
+
+            enviarPedidoReceita();
+        }
+
+        function instalarRecebedorDoProntuario() {
+            window.addEventListener("message", evento => {
+                const dados = evento.data;
+
+                if (
+                    evento.origin !== location.origin ||
+                    typeof dados?.tipo !== "string" ||
+                    !dados.tipo.startsWith("tm-celk-")
+                ) {
+                    return;
+                }
+
+                const iframe = iframeDaSessao();
+
+                if (!iframe || evento.source !== iframe.contentWindow) {
+                    return;
+                }
+
+                if (dados.tipo === "tm-celk-servidor-pronto") {
+                    if (pedidoReceita && !pedidoReceita.recebido) {
+                        enviarPedidoReceita();
+                    }
+                    return;
+                }
+
+                if (dados.tipo === "tm-celk-receita-recebida") {
+                    if (pedidoReceita?.idComando === dados.idComando) {
+                        pedidoReceita.recebido = true;
+                    }
+                    return;
+                }
+
+                if (dados.tipo === "tm-celk-receita") {
+                    receberReceitaAberta(dados);
+                }
+            });
+        }
+
+        function receberReceitaAberta(dados) {
+            if (!pedidoReceita || dados.idComando !== pedidoReceita.idComando) {
+                return;
+            }
+
+            const { item, inicio } = pedidoReceita;
+            cancelarPedidoReceita();
+
+            console.info(
+                `[CELK TM] Receita ${item.dataHora} aberta em ` +
+                `${Math.round(performance.now() - inicio)} ms`,
+                dados.diagnostico?.etapas || ""
+            );
+
+            if (!dados.sucesso) {
+                mostrarErroNoPainel(item, dados.erro || "Falha ao abrir.", true);
+                return;
+            }
+
+            const lida = dados.receita || {};
+            const receita = aplicarValidade({
+                ...item,
+                ...lida,
+                dataHora: lida.dataHora || item.dataHora,
+                tipoReceita: lida.tipoReceita || item.tipoReceita,
+                profissional: limparNomeProfissional(
+                    lida.profissional || item.profissional || ""
+                ),
+                situacao: item.situacao,
+                medicamentos: Array.isArray(lida.medicamentos)
+                    ? lida.medicamentos
+                    : []
+            });
+
+            const aberta = {
+                receita,
+                pdf: dados.pdf || null,
+                textoRelatorio: dados.textoRelatorio || ""
+            };
+
+            sessaoReceitas?.cache.set(item.chave, aberta);
+            document
+                .querySelector(`.tm-celk-lr-item[data-chave="${escapeCss(item.chave)}"]`)
+                ?.classList.add("tm-celk-lr-aberta");
+            preencherPainelReceita(aberta);
+
+            /* Próxima dispensação dos itens, quando o histórico chegar. */
+            enriquecerReceitasComHistoricoDispensacoes([receita])
+                .then(atualizou => {
+                    if (atualizou) {
+                        atualizarTabelaDoPainel(aberta);
+                    }
+                })
+                .catch(() => {});
+        }
+
+        /* ---------- painel ---------- */
+
+        function painelDaReceita(chave) {
+            const painel = document.getElementById(ID_PAINEL_RECEITA);
+            return painel?.dataset.chave === chave ? painel : null;
+        }
+
+        function abrirPainelReceita(item) {
+            document.getElementById(ID_PAINEL_RECEITA)?.remove();
+
+            const fundo = document.createElement("div");
+            fundo.id = ID_PAINEL_RECEITA;
+            fundo.className = "tm-celk-pr-fundo";
+            fundo.dataset.chave = item.chave;
+            fundo.innerHTML = `
+                <div class="tm-celk-pr-caixa" role="dialog" aria-modal="true">
+                    <div class="tm-celk-pr-cabecalho">
+                        <strong class="tm-celk-pr-titulo"></strong>
+                        <button type="button" class="tm-celk-pr-x" data-acao="fechar" title="Fechar">×</button>
+                    </div>
+                    <div class="tm-celk-pr-corpo">
+                        <div class="tm-celk-pr-documento">
+                            <div class="tm-celk-pr-carregando">Abrindo a receita…</div>
+                        </div>
+                        <div class="tm-celk-pr-lado">
+                            <div class="tm-celk-modal-dados"></div>
+                            <div class="tm-celk-pr-mensagem" hidden></div>
+                            <div class="tm-celk-tabela-wrap"></div>
+                        </div>
+                    </div>
+                    <div class="tm-celk-pr-rodape">
+                        <button type="button" data-acao="tentar" hidden>Tentar novamente</button>
+                        <button type="button" data-acao="gerar" class="tm-celk-botao-editar" disabled>Gerar dispensação</button>
+                        <button type="button" data-acao="fechar">Fechar</button>
+                    </div>
+                </div>
+            `;
+
+            fundo.querySelector(".tm-celk-pr-titulo").textContent =
+                `Receita de ${item.dataHora || "data não informada"}` +
+                (item.tipoReceita ? ` — ${item.tipoReceita}` : "");
+
+            preencherDadosDoPainel(fundo, item);
+
+            const fechar = () => {
+                if (pedidoReceita?.chave === item.chave) {
+                    cancelarPedidoReceita();
+                }
+                fundo.remove();
+                document.removeEventListener("keydown", aoTeclar, true);
+            };
+
+            const aoTeclar = evento => {
+                if (evento.key === "Escape" && fundo.isConnected) {
+                    evento.stopPropagation();
+                    fechar();
+                }
+            };
+
+            document.addEventListener("keydown", aoTeclar, true);
+
+            fundo.addEventListener("click", evento => {
+                const acao = evento.target.closest("[data-acao]")?.dataset.acao;
+
+                if (evento.target === fundo || acao === "fechar") {
+                    fechar();
+                    return;
+                }
+
+                if (acao === "tentar") {
+                    abrirReceitaDaLista(item);
+                    return;
+                }
+
+                if (acao === "gerar") {
+                    const aberta = sessaoReceitas?.cache.get(item.chave);
+                    publicarReceitaParaEdicao(
+                        aberta?.receita || { ...item, medicamentos: [] },
+                        sessaoReceitas?.paciente
+                    );
+                    fechar();
+                }
+            });
+
+            document.body.appendChild(fundo);
+            return fundo;
+        }
+
+        function preencherDadosDoPainel(painel, receita) {
+            const dados = [
+                ["Data", receita.dataHora],
+                ["Tipo", receita.tipoReceita],
+                ["Origem", receita.origemReceita === "tele_saude" ? "Tele Saúde (anexo)" : "Receituário"],
+                ["Unidade", receita.unidade],
+                ["Profissional", receita.profissional],
+                ["Validade", receita.validadeAte
+                    ? `${receita.rotuloValidade} — até ${receita.validadeAte}` +
+                      (receita.estadoValidade === "vencida" ? " (VENCIDA)" : "")
+                    : "Tipo não reconhecido: confira a validade"],
+                ["Código validador", receita.codigoValidador]
+            ].filter(([, valor]) => valor);
+
+            const area = painel.querySelector(".tm-celk-modal-dados");
+            area.textContent = "";
+
+            for (const [rotulo, valor] of dados) {
+                const linha = document.createElement("div");
+                const forte = document.createElement("strong");
+                forte.textContent = `${rotulo}: `;
+                linha.append(forte, document.createTextNode(valor));
+                area.appendChild(linha);
+            }
+        }
+
+        function mostrarMensagemNoPainel(painel, texto, erro) {
+            const caixa = painel.querySelector(".tm-celk-pr-mensagem");
+            caixa.hidden = !texto;
+            caixa.textContent = texto || "";
+            caixa.classList.toggle("tm-celk-pr-erro", Boolean(erro));
+        }
+
+        function mostrarErroNoPainel(item, mensagem, podeTentar) {
+            const painel = painelDaReceita(item.chave);
+
+            if (!painel) {
+                return;
+            }
+
+            painel.querySelector(".tm-celk-pr-documento").textContent = "";
+            mostrarMensagemNoPainel(painel, mensagem, true);
+            painel.querySelector('[data-acao="tentar"]').hidden = !podeTentar;
+
+            /* Sem o PDF, ainda dá para dispensar digitando os itens. */
+            painel.querySelector('[data-acao="gerar"]').disabled = !podeTentar;
+        }
+
+        function preencherPainelReceita(aberta) {
+            const painel = painelDaReceita(aberta.receita.chave);
+
+            if (!painel) {
+                return;
+            }
+
+            const { receita } = aberta;
+            preencherDadosDoPainel(painel, receita);
+            painel.querySelector('[data-acao="tentar"]').hidden = true;
+            painel.querySelector('[data-acao="gerar"]').disabled = false;
+
+            const mensagens = [];
+
+            if (!receita.medicamentos.length) {
+                mensagens.push(
+                    "Nenhum medicamento foi lido desta receita. Confira o PDF " +
+                    "e adicione os itens no próximo passo."
+                );
+            }
+
+            if (receita.erroRelatorio) {
+                mensagens.push(`Relatório: ${receita.erroRelatorio}`);
+            }
+
+            mostrarMensagemNoPainel(painel, mensagens.join(" "), false);
+            atualizarTabelaDoPainel(aberta);
+
+            const documento = painel.querySelector(".tm-celk-pr-documento");
+            documento.textContent = "";
+
+            if (aberta.pdf) {
+                renderizarPdfNoPainel(documento, aberta.pdf).catch(erro => {
+                    documento.textContent =
+                        "Não foi possível exibir o PDF: " +
+                        (erro?.message || String(erro));
+                });
+            } else if (aberta.textoRelatorio) {
+                const pre = document.createElement("pre");
+                pre.className = "tm-celk-pr-texto";
+                pre.textContent = montarLinhasDoRelatorioTexto(
+                    aberta.textoRelatorio
+                ).join("\n");
+                documento.appendChild(pre);
+            } else {
+                documento.textContent =
+                    "O documento da receita não foi obtido. Os itens vieram do Receituário.";
+            }
+        }
+
+        function atualizarTabelaDoPainel(aberta) {
+            const painel = painelDaReceita(aberta.receita.chave);
+
+            if (!painel) {
+                return;
+            }
+
+            const area = painel.querySelector(".tm-celk-tabela-wrap");
+            area.textContent = "";
+
+            const tabela = document.createElement("table");
+            tabela.className = "tm-celk-tabela-medicamentos";
+            const cabecalho = tabela.createTHead().insertRow();
+
+            for (const titulo of ["Medicamento", "Posologia", "Qtd.", "Situação", "Próx. dispensação"]) {
+                const th = document.createElement("th");
+                th.textContent = titulo;
+                cabecalho.appendChild(th);
+            }
+
+            const corpo = tabela.createTBody();
+
+            for (const medicamento of aberta.receita.medicamentos) {
+                const linha = corpo.insertRow();
+
+                if (normalizar(medicamento.situacao) === "CANCELADO") {
+                    linha.className = "tm-celk-item-cancelado";
+                }
+
+                for (const valor of [
+                    medicamento.nome,
+                    medicamento.posologia,
+                    [medicamento.quantidade, medicamento.unidade].filter(Boolean).join(" "),
+                    medicamento.situacao,
+                    medicamento.proximaDispensacao
+                ]) {
+                    linha.insertCell().textContent = valor || "";
+                }
+            }
+
+            if (!aberta.receita.medicamentos.length) {
+                const celula = corpo.insertRow().insertCell();
+                celula.colSpan = 5;
+                celula.textContent = "Nenhum medicamento lido.";
+            }
+
+            area.appendChild(tabela);
+        }
+
+        /*
+         * Desenha o PDF em <canvas>, página por página, na largura do painel.
+         * Uma cópia dos bytes vai para o PDF.js, que consome o buffer: o
+         * original fica no cache para reabrir a receita sem nova consulta.
+         */
+        async function renderizarPdfNoPainel(container, bytes) {
+            const biblioteca = window.pdfjsLib;
+
+            if (!biblioteca?.getDocument) {
+                throw new Error("a biblioteca de PDF não foi carregada");
+            }
+
+            const pdf = await biblioteca.getDocument({
+                data: new Uint8Array(bytes.slice(0))
+            }).promise;
+
+            try {
+                const largura = Math.max(320, container.clientWidth - 24);
+                const escalaTela = window.devicePixelRatio || 1;
+
+                for (let numero = 1; numero <= pdf.numPages; numero += 1) {
+                    if (!container.isConnected) {
+                        return;
+                    }
+
+                    const pagina = await pdf.getPage(numero);
+                    const base = pagina.getViewport({ scale: 1 });
+                    const viewport = pagina.getViewport({
+                        scale: largura / base.width
+                    });
+                    const canvas = document.createElement("canvas");
+                    canvas.className = "tm-celk-pr-pagina";
+                    canvas.width = Math.floor(viewport.width * escalaTela);
+                    canvas.height = Math.floor(viewport.height * escalaTela);
+                    canvas.style.width = `${Math.floor(viewport.width)}px`;
+                    canvas.style.height = `${Math.floor(viewport.height)}px`;
+                    container.appendChild(canvas);
+
+                    await pagina.render({
+                        canvasContext: canvas.getContext("2d"),
+                        viewport,
+                        transform: escalaTela !== 1
+                            ? [escalaTela, 0, 0, escalaTela, 0, 0]
+                            : null
+                    }).promise;
+                }
+            } finally {
+                pdf.destroy().catch(() => {});
             }
         }
 
@@ -2429,8 +3164,190 @@
                         grid-template-columns: 1fr;
                     }
                 }
+
+                /* Lista rápida */
+                .tm-celk-lr-aviso {
+                    margin: 4px 0 6px;
+                    color: #8d4b00;
+                    font-size: 12px;
+                }
+                .tm-celk-lr-lista[hidden] { display: none !important; }
+                .tm-celk-lr-lista {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 6px;
+                    margin: 6px 0;
+                }
+                .tm-celk-lr-vazio {
+                    color: #666;
+                    font-size: 12px;
+                }
+                .tm-celk-lr-item {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 6px 10px;
+                    border: 1px solid #90caf9;
+                    border-radius: 6px;
+                    background: #fff;
+                    color: #0d47a1;
+                    font: 12px "Segoe UI", Tahoma, sans-serif;
+                    cursor: pointer;
+                    text-align: left;
+                }
+                .tm-celk-lr-item:hover {
+                    background: #e3f2fd;
+                }
+                .tm-celk-lr-item.tm-celk-lr-aberta {
+                    border-color: #2e7d32;
+                }
+                .tm-celk-lr-data {
+                    font-weight: bold;
+                    text-decoration: underline;
+                }
+                .tm-celk-lr-tipo {
+                    color: #333;
+                }
+                .tm-celk-lr-prof {
+                    color: #555;
+                    max-width: 220px;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                .tm-celk-lr-selo {
+                    padding: 1px 7px;
+                    border-radius: 10px;
+                    background: #e8f5e9;
+                    color: #1b5e20;
+                    font-size: 11px;
+                    white-space: nowrap;
+                }
+                .tm-celk-lr-selo-off {
+                    background: #ffebee;
+                    color: #b71c1c;
+                }
+                .tm-celk-lr-selo-conferir {
+                    background: #fff8e1;
+                    color: #8d4b00;
+                }
+
+                /* Painel da receita */
+                .tm-celk-pr-fundo {
+                    position: fixed;
+                    inset: 0;
+                    z-index: 2147483000;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    background: rgba(0, 0, 0, 0.45);
+                }
+                .tm-celk-pr-caixa {
+                    display: flex;
+                    flex-direction: column;
+                    width: min(1280px, 96vw);
+                    height: 92vh;
+                    border-radius: 8px;
+                    background: #fff;
+                    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
+                    font: 13px "Segoe UI", Tahoma, sans-serif;
+                    color: #222;
+                }
+                .tm-celk-pr-cabecalho,
+                .tm-celk-pr-rodape {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 10px 14px;
+                    border-bottom: 1px solid #ddd;
+                }
+                .tm-celk-pr-rodape {
+                    justify-content: flex-end;
+                    border-top: 1px solid #ddd;
+                    border-bottom: 0;
+                }
+                .tm-celk-pr-titulo {
+                    flex: 1;
+                    font-size: 15px;
+                }
+                .tm-celk-pr-x {
+                    border: 0;
+                    background: none;
+                    font-size: 22px;
+                    line-height: 1;
+                    cursor: pointer;
+                }
+                .tm-celk-pr-corpo {
+                    display: grid;
+                    grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+                    flex: 1;
+                    min-height: 0;
+                }
+                .tm-celk-pr-documento {
+                    overflow: auto;
+                    padding: 12px;
+                    background: #525659;
+                    color: #fff;
+                }
+                .tm-celk-pr-pagina {
+                    display: block;
+                    margin: 0 auto 12px;
+                    background: #fff;
+                    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+                }
+                .tm-celk-pr-texto {
+                    margin: 0;
+                    padding: 12px;
+                    background: #fff;
+                    color: #222;
+                    white-space: pre-wrap;
+                    font-size: 12px;
+                }
+                .tm-celk-pr-carregando {
+                    padding: 30px;
+                    text-align: center;
+                }
+                .tm-celk-pr-lado {
+                    overflow: auto;
+                    padding: 12px 14px;
+                }
+                .tm-celk-pr-lado .tm-celk-modal-dados {
+                    display: block;
+                }
+                .tm-celk-pr-lado .tm-celk-modal-dados > div {
+                    margin-bottom: 3px;
+                }
+                .tm-celk-pr-mensagem {
+                    margin: 10px 0;
+                    padding: 8px 10px;
+                    border-radius: 4px;
+                    background: #fff8e1;
+                    color: #6d4c00;
+                }
+                .tm-celk-pr-mensagem.tm-celk-pr-erro {
+                    background: #ffebee;
+                    color: #b71c1c;
+                }
+                .tm-celk-pr-rodape button {
+                    padding: 7px 14px;
+                    border-radius: 4px;
+                    border: 1px solid #999;
+                    background: #f5f5f5;
+                    cursor: pointer;
+                }
+                .tm-celk-pr-rodape button.tm-celk-botao-editar {
+                    border-color: #1b5e20;
+                    background: #2e7d32;
+                    color: #fff;
+                    font-weight: bold;
+                }
+                .tm-celk-pr-rodape button:disabled {
+                    opacity: 0.5;
+                    cursor: default;
+                }
             `;
             document.head.appendChild(estilo);
+            adotarFolhaDeEstilo(estilo.textContent);
         }
 
         function liberarTelaDispensacao() {
@@ -2606,6 +3523,15 @@
             criadaEm: Date.now()
         };
 
+        /*
+         * Lista rápida: retoma também depois do prazo da listagem, quando o
+         * prontuário fica aberto só para abrir receitas sob demanda.
+         */
+        if (solicitacao.modo === "lista") {
+            await executarFluxoLista(solicitacao, idSolicitacao);
+            return;
+        }
+
         prazoFinalAuxiliar = Number(
             solicitacao.prazoFinal ||
             (solicitacao.criadaEm || Date.now()) +
@@ -2756,9 +3682,584 @@
         fecharGuiaDepois(300);
     }
 
-    async function extrairReceitasDoModuloReceituario(
-        estado
-    ) {
+    /* ------------------------------------------------------------------ */
+    /* LISTA RÁPIDA E ABERTURA SOB DEMANDA (prontuário escondido)         */
+    /* ------------------------------------------------------------------ */
+
+    /*
+     * Modo "lista": o prontuário escondido só lê as tabelas (anexos da Tele
+     * Saúde e Receituário), sem abrir nenhum PDF, e publica a lista. Depois
+     * fica aberto atendendo a dispensação: a cada receita clicada, captura
+     * o PDF daquela receita e devolve PDF e medicamentos.
+     *
+     * Cada clique em módulo do prontuário pode recarregar a página. Por isso
+     * o estado (etapa, lista, pedido em andamento) vive no sessionStorage e
+     * o fluxo retoma do ponto em que estava a cada recarga.
+     */
+    /* Constantes e estado deste módulo ficam no topo do arquivo. */
+
+    function lerEstadoLista(idSolicitacao) {
+        const estado = lerJSON(
+            sessionStorage.getItem(CHAVE_ESTADO_AUXILIAR)
+        );
+
+        if (estado?.id === idSolicitacao && estado.modo === "lista") {
+            return estado;
+        }
+
+        return {
+            id: idSolicitacao,
+            modo: "lista",
+            etapa: "lista_anexos",
+            anexos: [],
+            lista: [],
+            expansoes: 0,
+            filtroTentativas: 0,
+            paginaTentativas: 0
+        };
+    }
+
+    async function executarFluxoLista(solicitacao, idSolicitacao) {
+        let estado = lerEstadoLista(idSolicitacao);
+        salvarEstadoAuxiliar(estado);
+        instalarServidorDeReceitas(idSolicitacao);
+
+        if (estado.etapa !== "servidor") {
+            prazoFinalAuxiliar = Number(
+                solicitacao.prazoFinal ||
+                (solicitacao.criadaEm || Date.now()) +
+                    TEMPO_TOTAL_PROCESSO_MS
+            );
+
+            if (estado.etapa === "lista_anexos") {
+                const inicio = performance.now();
+
+                try {
+                    const corpo =
+                        await abrirAbaAnexosDoHistoricoClinico(estado);
+                    estado.anexos = corpo
+                        ? listarAnexosDeReceita(corpo)
+                        : [];
+                } catch (erro) {
+                    estado.erroAnexos = erro?.message || String(erro);
+                }
+
+                registrarTempo("lista:anexos", inicio);
+                estado.etapa = "lista_receituario";
+                salvarEstadoAuxiliar(estado);
+            }
+
+            let receitasReceituario = [];
+            const inicioReceituario = performance.now();
+
+            try {
+                await prepararReceituario(estado);
+                receitasReceituario = extrairReceitasDoHistorico();
+            } catch (erro) {
+                estado.erroReceituario = erro?.message || String(erro);
+
+                if (!estado.anexos.length) {
+                    throw erro;
+                }
+            }
+
+            registrarTempo("lista:receituario", inicioReceituario);
+
+            estado.lista = montarListaDeReceitas(
+                receitasReceituario,
+                estado.anexos
+            );
+            estado.etapa = "servidor";
+            salvarEstadoAuxiliar(estado);
+
+            const avisos = [];
+
+            if (estado.erroAnexos) {
+                avisos.push(`Tele Saúde: ${estado.erroAnexos}`);
+            }
+
+            if (estado.erroReceituario) {
+                avisos.push(`Receituário: ${estado.erroReceituario}`);
+            }
+
+            publicarResultadoAuxiliar({
+                tipo: "lista",
+                sucesso: true,
+                id: idSolicitacao,
+                paciente: solicitacao.paciente,
+                receitas: estado.lista.map(item => {
+                    const copia = { ...item };
+                    delete copia._interno;
+                    return copia;
+                }),
+                avisos,
+                diagnostico: {
+                    totalMs: Math.round(
+                        Date.now() - (solicitacao.criadaEm || Date.now())
+                    ),
+                    receitasImportadas: estado.lista.length,
+                    etapas: DIAGNOSTICO_TEMPOS
+                }
+            });
+        }
+
+        avisarDispensacao({ tipo: "tm-celk-servidor-pronto" });
+
+        /* Pedido interrompido por uma recarga do prontuário: retoma. */
+        estado = lerEstadoLista(idSolicitacao);
+
+        if (estado.comandoPendente) {
+            receberComando(estado.comandoPendente, idSolicitacao);
+        }
+    }
+
+    /*
+     * Anexos do tipo "Receita médica", de qualquer origem e com ou sem
+     * código validador: na lista o usuário vê o PDF, então não há por que
+     * esconder um anexo só porque o código não foi reconhecido.
+     */
+    function listarAnexosDeReceita(corpoTabela) {
+        const anexos = [];
+
+        for (const linha of corpoTabela.querySelectorAll(":scope > tr")) {
+            const tipo = obterTextoCelula(linha, 1);
+            const origem = obterTextoCelula(linha, 2);
+            const dataHora =
+                obterTextoCelula(linha, 3) || obterTextoCelula(linha, 5);
+            const descricao = obterTextoCelula(linha, 4);
+
+            if (normalizarParaComparacao(tipo) !== "RECEITA MEDICA") {
+                continue;
+            }
+
+            if (!dataDentroDoPeriodoImportavel(dataHora)) {
+                continue;
+            }
+
+            anexos.push({
+                dataHora,
+                descricao,
+                origem,
+                codigoValidador:
+                    extrairCodigoValidador(
+                        `${descricao} ${linha.textContent || ""}`
+                    ) || extrairCodigoDoAnexoPaciente(descricao),
+                tipoReceitaPrevisto:
+                    inferirTipoReceitaDoTituloAnexo(descricao),
+                wicketpath: linha.getAttribute("wicketpath") || ""
+            });
+        }
+
+        return anexos;
+    }
+
+    function montarListaDeReceitas(receitasReceituario, anexos) {
+        const lista = [];
+
+        for (const receita of receitasReceituario) {
+            lista.push({
+                chave: "R:" + chaveReceitaDoHistorico(receita),
+                origemReceita: "receituario",
+                dataHora: receita.dataHora,
+                tipoReceita: receita.tipoReceita,
+                profissional: receita.profissional,
+                situacao: receita.situacao,
+                _interno: {
+                    linhaWicketpath: receita._linhaWicketpath,
+                    botaoImprimirWicketpath:
+                        receita._botaoImprimirWicketpath,
+                    medicamentos: receita.medicamentos
+                }
+            });
+        }
+
+        for (const anexo of anexos) {
+            lista.push({
+                chave: "T:" + obterChaveCandidatoTeleSaude(anexo),
+                origemReceita: "tele_saude",
+                dataHora: normalizarDataHoraAnexo(anexo.dataHora) ||
+                    anexo.dataHora,
+                tipoReceita: anexo.tipoReceitaPrevisto,
+                profissional: "",
+                situacao: "Prescrito",
+                codigoValidador: anexo.codigoValidador,
+                descricao: anexo.descricao,
+                origemAnexo: anexo.origem,
+                _interno: { candidato: anexo }
+            });
+        }
+
+        for (const item of lista) {
+            aplicarValidade(item);
+        }
+
+        return mesclarListaSemDuplicar(lista).sort(
+            (a, b) =>
+                (converterDataReceita(b.dataHora)?.getTime() || 0) -
+                (converterDataReceita(a.dataHora)?.getTime() || 0)
+        );
+    }
+
+    function mesclarListaSemDuplicar(lista) {
+        const vistas = new Set();
+
+        return lista.filter(item => {
+            if (vistas.has(item.chave)) {
+                return false;
+            }
+
+            vistas.add(item.chave);
+            return true;
+        });
+    }
+
+    /*
+     * Situação de validade para a lista. Tipo não reconhecido não descarta
+     * a receita (antes ela sumia): fica marcada para o usuário conferir.
+     */
+    function aplicarValidade(item) {
+        const categoria = identificarCategoriaValidade(item.tipoReceita);
+        const emissao = converterDataReceita(item.dataHora);
+
+        item.categoriaValidade = categoria || "";
+        item.rotuloValidade = "";
+        item.validadeAte = "";
+
+        if (categoria && emissao) {
+            const configuracao = CONFIGURACAO_VALIDADE_RECEITAS[categoria];
+            item.rotuloValidade = configuracao.rotulo;
+            item.validadeAte = formatarDataReceita(
+                calcularDataFinalValidade(emissao, configuracao)
+            );
+            item.estadoValidade = estaDentroDaValidade(
+                item.dataHora,
+                categoria
+            )
+                ? "valida"
+                : "vencida";
+        } else {
+            item.estadoValidade = "desconhecida";
+        }
+
+        const situacao = normalizarParaComparacao(item.situacao);
+        item.ativa = !situacao || situacao === "PRESCRITO";
+        return item;
+    }
+
+    function avisarDispensacao(mensagem) {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage(mensagem, location.origin);
+            }
+        } catch (erro) {
+            console.warn("[CELK TM] Falha ao avisar a dispensação:", erro);
+        }
+    }
+
+    function instalarServidorDeReceitas(idSolicitacao) {
+        window.addEventListener("message", evento => {
+            if (
+                evento.source !== window.parent ||
+                evento.origin !== location.origin ||
+                evento.data?.tipo !== "tm-celk-abrir-receita"
+            ) {
+                return;
+            }
+
+            receberComando(evento.data, idSolicitacao);
+        });
+    }
+
+    /*
+     * Um pedido por vez. Se outro chegar enquanto um roda, só o mais recente
+     * espera: o usuário já trocou de receita e o anterior não interessa.
+     */
+    function receberComando(comando, idSolicitacao) {
+        if (!comando?.idComando) {
+            return;
+        }
+
+        avisarDispensacao({
+            tipo: "tm-celk-receita-recebida",
+            idComando: comando.idComando
+        });
+
+        const estado = lerEstadoLista(idSolicitacao);
+
+        if (estado.etapa !== "servidor") {
+            estado.comandoPendente = comando;
+            salvarEstadoAuxiliar(estado);
+            return;
+        }
+
+        if (comandoEmExecucao) {
+            if (comandoEmExecucao.idComando !== comando.idComando) {
+                proximoComando = comando;
+            }
+            return;
+        }
+
+        comandoEmExecucao = comando;
+
+        executarComando(comando, idSolicitacao).finally(() => {
+            comandoEmExecucao = null;
+
+            if (proximoComando) {
+                const seguinte = proximoComando;
+                proximoComando = null;
+                receberComando(seguinte, idSolicitacao);
+            }
+        });
+    }
+
+    async function executarComando(comando, idSolicitacao) {
+        let estado = lerEstadoLista(idSolicitacao);
+        const tentativas =
+            estado.comandoPendente?.idComando === comando.idComando
+                ? Number(estado.comandoPendente.tentativas || 0) + 1
+                : 1;
+
+        estado.comandoPendente = { ...comando, tentativas };
+        salvarEstadoAuxiliar(estado);
+
+        const responder = resposta => {
+            avisarDispensacao({
+                tipo: "tm-celk-receita",
+                idComando: comando.idComando,
+                chave: comando.chave,
+                ...resposta
+            });
+        };
+
+        if (tentativas > MAX_TENTATIVAS_COMANDO) {
+            delete estado.comandoPendente;
+            salvarEstadoAuxiliar(estado);
+            responder({
+                sucesso: false,
+                erro: "O prontuário recarregou várias vezes sem abrir a receita."
+            });
+            return;
+        }
+
+        const item = (estado.lista || []).find(
+            receita => receita.chave === comando.chave
+        );
+
+        prazoFinalAuxiliar = Date.now() + TEMPO_ABRIR_RECEITA_MS;
+        tempoRelatorioMs = TEMPO_RELATORIO_SOB_DEMANDA_MS;
+        DIAGNOSTICO_TEMPOS.length = 0;
+        const inicio = performance.now();
+
+        try {
+            if (!item) {
+                throw new Error("A receita não está mais na lista.");
+            }
+
+            const resultado = item.origemReceita === "tele_saude"
+                ? await abrirReceitaDoAnexo(item, estado)
+                : await abrirReceitaDoReceituario(item, estado);
+
+            registrarTempo("abrir:receita", inicio);
+            responder({
+                sucesso: true,
+                ...resultado,
+                diagnostico: { etapas: DIAGNOSTICO_TEMPOS.slice() }
+            });
+        } catch (erro) {
+            responder({
+                sucesso: false,
+                erro: erro?.message || String(erro)
+            });
+        } finally {
+            estado = lerEstadoLista(idSolicitacao);
+
+            if (estado.comandoPendente?.idComando === comando.idComando) {
+                delete estado.comandoPendente;
+                salvarEstadoAuxiliar(estado);
+            }
+
+            fecharJanelasWicketDeConsulta();
+        }
+    }
+
+    function documentoDoRelatorio(relatorio) {
+        /*
+         * Cópia: a leitura do texto passa o buffer ao PDF.js, que pode
+         * esvaziá-lo, e o PDF ainda precisa ir inteiro para a dispensação.
+         */
+        if (relatorio.tipo === "pdf" && relatorio.bytes) {
+            return { pdf: relatorio.bytes.slice(0) };
+        }
+
+        return { textoRelatorio: relatorio.texto || "" };
+    }
+
+    async function abrirReceitaDoReceituario(item, estado) {
+        if (
+            !document.querySelector(
+                '[wicketpath="panelContainer_nodePanel_form_containerHistorico_tblHistorico_table"]'
+            )
+        ) {
+            await prepararReceituario(estado);
+        }
+
+        const referencia = {
+            dataHora: item.dataHora,
+            profissional: item.profissional,
+            _botaoImprimirWicketpath:
+                item._interno?.botaoImprimirWicketpath || ""
+        };
+
+        let documento = {};
+        let dados = null;
+        let erroRelatorio = "";
+
+        try {
+            let botao = localizarBotaoImprimirDaReceita(referencia);
+
+            if (!botao) {
+                /*
+                 * Ao voltar ao Receituário o CELK pode ter restaurado o
+                 * filtro padrão (3 meses) e escondido receitas mais antigas.
+                 */
+                estado.filtroTentativas = 0;
+                estado.paginaTentativas = 0;
+                await prepararReceituario(estado);
+                botao = localizarBotaoImprimirDaReceita(referencia);
+            }
+
+            if (!botao) {
+                throw new Error(
+                    "A receita não aparece mais no Receituário do último ano."
+                );
+            }
+
+            const inicioCaptura = performance.now();
+            const relatorio = await capturarRelatorioDoBotaoImprimir(botao);
+            registrarTempo("abrir:captura", inicioCaptura, relatorio.tipo);
+
+            documento = documentoDoRelatorio(relatorio);
+
+            const inicioLeitura = performance.now();
+            dados = await extrairDadosDoRelatorio(relatorio);
+            registrarTempo("abrir:leitura_pdf", inicioLeitura);
+        } catch (erro) {
+            erroRelatorio = erro?.message || String(erro);
+        }
+
+        let medicamentos = dados?.medicamentos || [];
+        let fonteMedicamentos = "relatorio_pdf";
+
+        /*
+         * PDF sem itens reconhecidos: os medicamentos vêm das linhas da
+         * própria receita no Receituário, expandindo só esta receita.
+         */
+        if (!medicamentos.length) {
+            const inicioExpansao = performance.now();
+            medicamentos = await medicamentosDaReceitaExpandida(item);
+            fonteMedicamentos = "historico";
+            registrarTempo("abrir:expansao", inicioExpansao);
+        }
+
+        if (!documento.pdf && !documento.textoRelatorio && !medicamentos.length) {
+            throw new Error(
+                erroRelatorio || "Não foi possível abrir esta receita."
+            );
+        }
+
+        return {
+            ...documento,
+            receita: {
+                unidade: dados?.unidade || "",
+                tipoReceita: item.tipoReceita || dados?.tipoReceita || "",
+                profissional:
+                    item.profissional || dados?.profissional || "",
+                codigoValidador: dados?.codigoValidador || "",
+                medicamentos,
+                fonteMedicamentos,
+                erroRelatorio
+            }
+        };
+    }
+
+    async function medicamentosDaReceitaExpandida(item) {
+        const chave = chaveReceitaDoHistorico(item);
+        const daTabela = () =>
+            extrairReceitasDoHistorico().find(
+                receita => chaveReceitaDoHistorico(receita) === chave
+            );
+
+        const atual = daTabela();
+
+        if ((atual?.medicamentos || []).length) {
+            return atual.medicamentos;
+        }
+
+        /*
+         * A numeração das linhas muda com filtro e expansões: a linha é
+         * achada de novo pela chave (data + profissional) na tabela atual.
+         */
+        const caminhoAtual = atual?._linhaWicketpath || "";
+        const linha = caminhoAtual
+            ? document.querySelector(`[wicketpath="${escapeCss(caminhoAtual)}"]`)
+            : null;
+        const expansor = linha?.querySelector("a.tree-junction-collapsed");
+
+        if (!expansor) {
+            return [];
+        }
+
+        expansor.click();
+
+        await esperarCondicao(
+            () => (daTabela()?.medicamentos || []).length > 0,
+            Math.min(5000, tempoRestanteAuxiliarSeguro())
+        );
+
+        return daTabela()?.medicamentos || [];
+    }
+
+    async function abrirReceitaDoAnexo(item, estado) {
+        await abrirAbaAnexosDoHistoricoClinico(estado);
+
+        const candidato = item._interno?.candidato || item;
+        const inicioCaptura = performance.now();
+        const relatorio = await capturarPDFDoAnexoPaciente(candidato);
+        registrarTempo("abrir:captura_anexo", inicioCaptura, relatorio.tipo);
+
+        const documento = documentoDoRelatorio(relatorio);
+        let dados = null;
+        let erroRelatorio = "";
+
+        try {
+            dados = await extrairDadosDoRelatorio(relatorio);
+        } catch (erro) {
+            erroRelatorio = erro?.message || String(erro);
+        }
+
+        return {
+            ...documento,
+            receita: {
+                dataHora: dados?.dataHora || "",
+                unidade: "TELE SAUDE",
+                tipoReceita: dados?.tipoReceita || item.tipoReceita || "",
+                profissional: limparNomeProfissional(
+                    dados?.profissional || ""
+                ),
+                codigoValidador:
+                    item.codigoValidador || dados?.codigoValidador || "",
+                medicamentos: dados?.medicamentos || [],
+                fonteMedicamentos: "anexo_pdf",
+                erroRelatorio
+            }
+        };
+    }
+
+    /*
+     * Abre o Receituário e deixa a tabela no período "Último Ano" com 50
+     * por página. Separado da leitura para servir também à lista rápida.
+     */
+    async function prepararReceituario(estado) {
         garantirTempoAuxiliar("abrir o Receituário");
 
         const inicioPreparo = performance.now();
@@ -2870,6 +4371,13 @@
             "receituario:preparo (navegação + filtros)",
             inicioPreparo
         );
+    }
+
+    async function extrairReceitasDoModuloReceituario(
+        estado
+    ) {
+        await prepararReceituario(estado);
+
         garantirTempoAuxiliar("ler as receitas");
 
         /*
@@ -3305,7 +4813,9 @@
                 );
             }
 
-            estado.etapa = "tele_saude";
+            if (estado.modo !== "lista") {
+                estado.etapa = "tele_saude";
+            }
             salvarEstadoAuxiliar(estado);
             clicarElementoCompleto(
                 botaoHistorico
@@ -3353,7 +4863,9 @@
             );
         }
 
-        estado.etapa = "tele_saude";
+        if (estado.modo !== "lista") {
+            estado.etapa = "tele_saude";
+        }
         salvarEstadoAuxiliar(estado);
         clicarElementoCompleto(
             abaAnexos
@@ -5144,7 +6656,19 @@
                 `[wicketpath="${escapeCss(receita._botaoImprimirWicketpath)}"]`
             );
 
-            if (peloCaminho) {
+            /*
+             * A numeração das linhas muda depois de filtros e expansões: o
+             * mesmo caminho pode apontar para OUTRA receita. Só vale se a
+             * linha ainda tiver a mesma data e o mesmo profissional.
+             */
+            const linhaDoCaminho = peloCaminho?.closest("tr");
+
+            if (
+                linhaDoCaminho &&
+                obterTextoCelula(linhaDoCaminho, 3) === receita.dataHora &&
+                (!receita.profissional ||
+                    obterTextoCelula(linhaDoCaminho, 7) === receita.profissional)
+            ) {
                 return peloCaminho;
             }
         }
@@ -5766,7 +7290,7 @@
         });
 
         const limiteRelatorio = Math.max(900, Math.min(
-            TEMPO_RELATORIO_PDF_MS,
+            tempoRelatorioMs,
             tempoRestanteAuxiliarSeguro() - MARGEM_FINAL_PROCESSO_MS
         ));
 
@@ -7457,4 +8981,22 @@
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#039;");
     }
+    /*
+     * O CSP do Celk barra <style> inserido pela página. Uma folha criada
+     * pelo CSSOM (adoptedStyleSheets) não passa por essa regra, então o
+     * visual é aplicado pelos dois caminhos: vale o que o navegador aceitar.
+     */
+    function adotarFolhaDeEstilo(css) {
+        try {
+            const folha = new CSSStyleSheet();
+            folha.replaceSync(String(css || ""));
+            document.adoptedStyleSheets = [
+                ...document.adoptedStyleSheets,
+                folha
+            ];
+        } catch (erro) {
+            console.warn("[CELK TM] Folha de estilo não aplicada:", erro);
+        }
+    }
+
 })();
