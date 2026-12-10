@@ -533,6 +533,7 @@
     const TEMPO_RELATORIO_SOB_DEMANDA_MS = 15000;
     const MAX_TENTATIVAS_COMANDO = 3;
 
+    const MESES_JANELA_LISTA = 10;
     let comandoEmExecucao = null;
     let proximoComando = null;
 
@@ -1988,7 +1989,7 @@
         }
 
         function receitaVisivelNaLista(item) {
-            return item.ativa && item.estadoValidade !== "vencida";
+            return item.ativa;
         }
 
         function renderizarListaReceitas() {
@@ -2060,7 +2061,7 @@
 
                 const rotular = () => {
                     alternador.textContent =
-                        `${outras.length} vencida(s) ou fora de Prescrito — ` +
+                        `${outras.length} fora de Prescrito (canceladas, dispensadas…) — ` +
                         (listaOutras.hidden ? "mostrar" : "ocultar");
                 };
 
@@ -2241,7 +2242,38 @@
             enviarPedidoReceita();
         }
 
+        /*
+         * Segurança extra: se algo dentro do prontuário oculto (o próprio
+         * Wicket, por exemplo) pegar o foco, devolve à dispensação.
+         */
+        function protegerFocoDaDispensacao() {
+            let ultimoFoco = null;
+
+            document.addEventListener("focusin", evento => {
+                if (!evento.target?.closest?.("iframe[data-tm-celk-solicitacao]")) {
+                    ultimoFoco = evento.target;
+                }
+            }, true);
+
+            window.addEventListener("blur", () => {
+                setTimeout(() => {
+                    const ativo = document.activeElement;
+
+                    if (!ativo?.matches?.("iframe[data-tm-celk-solicitacao]")) {
+                        return;
+                    }
+
+                    if (ultimoFoco?.isConnected) {
+                        ultimoFoco.focus({ preventScroll: true });
+                    } else {
+                        ativo.blur();
+                    }
+                }, 0);
+            });
+        }
+
         function instalarRecebedorDoProntuario() {
+            protegerFocoDaDispensacao();
             window.addEventListener("message", evento => {
                 const dados = evento.data;
 
@@ -3802,6 +3834,14 @@
                 try {
                     await prepararReceituario(estado);
                     estado.receituario = extrairReceitasDoHistorico();
+
+                    const total = totalDeItensDoHistorico();
+
+                    if (total && total > estado.receituario.length) {
+                        estado.erroReceituario =
+                            `a tabela mostra ${estado.receituario.length} ` +
+                            `de ${total} receitas (paginação).`;
+                    }
                 } catch (erro) {
                     estado.receituario = [];
                     estado.erroReceituario = erro?.message || String(erro);
@@ -3917,10 +3957,7 @@
         const estado = lerEstadoLista(idSolicitacao);
         const feitas = new Set(estado.preCarregadas || []);
         const pendentes = (estado.lista || []).filter(
-            item =>
-                item.ativa &&
-                item.estadoValidade !== "vencida" &&
-                !feitas.has(item.chave)
+            item => item.ativa && !feitas.has(item.chave)
         );
 
         if (!pendentes.length) {
@@ -3959,7 +3996,7 @@
                 continue;
             }
 
-            if (!dataDentroDoPeriodoImportavel(dataHora)) {
+            if (!dataDentroDaJanelaDaLista(dataHora)) {
                 continue;
             }
 
@@ -3980,12 +4017,53 @@
         return anexos;
     }
 
+    /*
+     * Receitas com a mesma data, hora, tipo e profissional existem (o médico
+     * emite duas no mesmo minuto). A chave leva o número da ocorrência, na
+     * ordem da tabela, para cada uma ter seu link e abrir o próprio PDF.
+     */
+    function chaveReceituarioComTipo(receita) {
+        return [
+            chaveReceitaDoHistorico(receita),
+            normalizarParaComparacao(receita.tipoReceita)
+        ].join("::");
+    }
+
+    function numerarOcorrencias(lista) {
+        const contagem = new Map();
+
+        for (const item of lista) {
+            const n = (contagem.get(item.chave) || 0) + 1;
+            contagem.set(item.chave, n);
+            item.ordem = n;
+
+            if (n > 1) {
+                item.chave += `#${n}`;
+            }
+        }
+
+        return lista;
+    }
+
+    function receitaDoHistoricoPorOrdem(item) {
+        const base = chaveReceituarioComTipo(item);
+        const iguais = extrairReceitasDoHistorico().filter(
+            receita => chaveReceituarioComTipo(receita) === base
+        );
+
+        return iguais[(item.ordem || 1) - 1] || null;
+    }
+
     function montarListaDeReceitas(receitasReceituario, anexos) {
         const lista = [];
 
         for (const receita of receitasReceituario) {
+            if (!dataDentroDaJanelaDaLista(receita.dataHora)) {
+                continue;
+            }
+
             lista.push({
-                chave: "R:" + chaveReceitaDoHistorico(receita),
+                chave: "R:" + chaveReceituarioComTipo(receita),
                 origemReceita: "receituario",
                 dataHora: receita.dataHora,
                 tipoReceita: receita.tipoReceita,
@@ -4000,8 +4078,11 @@
             });
         }
 
+        numerarOcorrencias(lista);
+        const anexosDaLista = [];
+
         for (const anexo of anexos) {
-            lista.push({
+            anexosDaLista.push({
                 chave: "T:" + obterChaveCandidatoTeleSaude(anexo),
                 origemReceita: "tele_saude",
                 dataHora: normalizarDataHoraAnexo(anexo.dataHora) ||
@@ -4016,11 +4097,13 @@
             });
         }
 
+        lista.push(...numerarOcorrencias(anexosDaLista));
+
         for (const item of lista) {
             aplicarValidade(item);
         }
 
-        return mesclarListaSemDuplicar(lista).sort(
+        return lista.sort(
             (a, b) =>
                 (converterDataReceita(b.dataHora)?.getTime() || 0) -
                 (converterDataReceita(a.dataHora)?.getTime() || 0)
@@ -4247,11 +4330,14 @@
             await prepararReceituario(estado);
         }
 
-        const referencia = {
-            dataHora: item.dataHora,
-            profissional: item.profissional,
-            _botaoImprimirWicketpath:
-                item._interno?.botaoImprimirWicketpath || ""
+        const localizarBotao = () => {
+            const naTabela = receitaDoHistoricoPorOrdem(item);
+
+            return naTabela?._botaoImprimirWicketpath
+                ? document.querySelector(
+                      `[wicketpath="${escapeCss(naTabela._botaoImprimirWicketpath)}"]`
+                  )
+                : null;
         };
 
         let documento = {};
@@ -4259,7 +4345,7 @@
         let erroRelatorio = "";
 
         try {
-            let botao = localizarBotaoImprimirDaReceita(referencia);
+            let botao = localizarBotao();
 
             if (!botao) {
                 /*
@@ -4269,12 +4355,12 @@
                 estado.filtroTentativas = 0;
                 estado.paginaTentativas = 0;
                 await prepararReceituario(estado);
-                botao = localizarBotaoImprimirDaReceita(referencia);
+                botao = localizarBotao();
             }
 
             if (!botao) {
                 throw new Error(
-                    "A receita não aparece mais no Receituário do último ano."
+                    "A receita não aparece no Receituário (último ano)."
                 );
             }
 
@@ -4327,11 +4413,7 @@
     }
 
     async function medicamentosDaReceitaExpandida(item) {
-        const chave = chaveReceitaDoHistorico(item);
-        const daTabela = () =>
-            extrairReceitasDoHistorico().find(
-                receita => chaveReceitaDoHistorico(receita) === chave
-            );
+        const daTabela = () => receitaDoHistoricoPorOrdem(item);
 
         const atual = daTabela();
 
@@ -4475,7 +4557,9 @@
             'select[wicketpath="panelContainer_nodePanel_form_containerHistorico_filtroHistorico"]'
         );
 
-        if (filtro && filtro.value !== "12") {
+        const valorFiltro = filtro ? valorDoFiltroUltimoAno(filtro) : "";
+
+        if (filtro && valorFiltro && filtro.value !== valorFiltro) {
             estado.filtroTentativas += 1;
             salvarEstadoAuxiliar(estado);
 
@@ -4487,18 +4571,19 @@
 
             await alterarSelectEAguardarTabela(
                 filtro,
-                "12"
+                valorFiltro
             );
         }
 
-        const seletorQuantidade =
-            document.querySelector(
-                'fieldset[wicketpath="panelContainer_nodePanel_form_containerHistorico"] select[wicketpath$="_navigator_cbxResults"]'
-            );
+        const seletorQuantidade = localizarSeletorQuantidadeHistorico();
+        const maiorQuantidade = seletorQuantidade
+            ? maiorOpcaoNumerica(seletorQuantidade)
+            : "";
 
         if (
             seletorQuantidade &&
-            seletorQuantidade.value !== "50"
+            maiorQuantidade &&
+            seletorQuantidade.value !== maiorQuantidade
         ) {
             estado.paginaTentativas += 1;
             salvarEstadoAuxiliar(estado);
@@ -4506,7 +4591,7 @@
             if (estado.paginaTentativas <= 2) {
                 await alterarSelectEAguardarTabela(
                     seletorQuantidade,
-                    "50"
+                    maiorQuantidade
                 );
             }
         }
@@ -4515,6 +4600,80 @@
             "receituario:preparo (navegação + filtros)",
             inicioPreparo
         );
+    }
+
+    /*
+     * O valor das opções do filtro não é garantido: procura pelo texto
+     * ("Último ano", "12 meses"); sem isso, a opção de maior período.
+     */
+    function valorDoFiltroUltimoAno(select) {
+        const opcoes = [...select.options];
+        const porTexto = opcoes.find(opcao => {
+            const texto = normalizarParaComparacao(opcao.textContent);
+            return /\bANO\b/.test(texto) || /\b12\s*MESES\b/.test(texto);
+        });
+
+        if (porTexto) {
+            return porTexto.value;
+        }
+
+        if (opcoes.some(opcao => opcao.value === "12")) {
+            return "12";
+        }
+
+        return maiorOpcaoNumerica(select);
+    }
+
+    function maiorOpcaoNumerica(select) {
+        let melhor = null;
+
+        for (const opcao of select.options) {
+            const numero = Number(
+                String(opcao.value || opcao.textContent).replace(/\D/g, "")
+            );
+
+            if (numero && (!melhor || numero > melhor.numero)) {
+                melhor = { numero, valor: opcao.value };
+            }
+        }
+
+        return melhor ? melhor.valor : "";
+    }
+
+    function localizarSeletorQuantidadeHistorico() {
+        const area = document.querySelector(
+            'fieldset[wicketpath="panelContainer_nodePanel_form_containerHistorico"]'
+        ) || document;
+        const direto = area.querySelector(
+            'select[wicketpath$="_navigator_cbxResults"]'
+        );
+
+        if (direto) {
+            return direto;
+        }
+
+        /* Qualquer outro select só de números (10, 20, 50...) no histórico. */
+        return [...area.querySelectorAll("select")].find(
+            select =>
+                !String(select.getAttribute("wicketpath") || "").endsWith(
+                    "_filtroHistorico"
+                ) &&
+                select.options.length > 1 &&
+                [...select.options].every(opcao =>
+                    /^\s*\d+\s*$/.test(opcao.textContent)
+                )
+        ) || null;
+    }
+
+    /* "Total de Itens: 14" do paginador, quando aparece. */
+    function totalDeItensDoHistorico() {
+        const area = document.querySelector(
+            'fieldset[wicketpath="panelContainer_nodePanel_form_containerHistorico"]'
+        );
+        const texto = normalizarParaComparacao(area?.textContent || "");
+        const achado = texto.match(/TOTAL DE ITENS:?\s*(\d+)/);
+
+        return achado ? Number(achado[1]) : null;
     }
 
     async function extrairReceitasDoModuloReceituario(
@@ -6113,6 +6272,26 @@
         return maisAntiga;
     }
 
+    /*
+     * Lista rápida: tudo dos últimos 10 meses entra, inclusive vencidas. Na
+     * prática receitas de uso contínuo são dispensadas além da validade, e
+     * uma receita tipo C só com medicamentos comuns vale de 3 a 6 meses. A
+     * validade continua aparecendo em cada receita, como informação.
+     */
+
+    function dataDentroDaJanelaDaLista(valor) {
+        const data = converterDataReceita(valor);
+
+        if (!data || Number.isNaN(data.getTime())) {
+            return true;
+        }
+
+        const limite = new Date();
+        limite.setHours(0, 0, 0, 0);
+        limite.setMonth(limite.getMonth() - MESES_JANELA_LISTA);
+        return data >= limite;
+    }
+
     function dataDentroDoPeriodoImportavel(valor) {
         const correspondencia = String(valor || "").match(
             /(\d{2})\/(\d{2})\/(\d{4})/
@@ -6690,7 +6869,13 @@
     }
 
     function definirSelect(select, valor) {
-        select.focus();
+        /*
+         * No prontuário oculto, focar o select puxaria o cursor da tela da
+         * dispensação para dentro do iframe (e o Esc, a digitação...).
+         */
+        if (!ehGuiaAuxiliarDoProntuario()) {
+            select.focus();
+        }
         select.value = String(valor);
         select.dispatchEvent(new Event("input", { bubbles: true }));
         select.dispatchEvent(new Event("change", { bubbles: true }));

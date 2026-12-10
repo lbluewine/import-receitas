@@ -10,9 +10,11 @@ Versão em extensão do Chrome dos dois userscripts do Tampermonkey:
 1. **Importar Receitas** lista as receitas do paciente em poucos segundos,
    sem abrir nenhum PDF: as do Receituário (último ano) e os anexos
    "Receita médica" do Histórico Clínico (Tele Saúde), de qualquer origem e
-   com ou sem código.
-2. Cada receita mostra data, tipo, profissional e validade. As vencidas e as
-   que não estão como Prescrito ficam em "mostrar", abaixo da lista.
+   com ou sem código — tudo dos **últimos 10 meses**, inclusive vencidas.
+2. Cada receita mostra data, tipo, profissional e validade (só como
+   informação). As que não estão como Prescrito (canceladas etc.) ficam em
+   "mostrar", abaixo da lista. Receitas emitidas no mesmo minuto aparecem
+   cada uma com seu link.
 3. Clicar numa receita abre um painel na mesma tela: o PDF à esquerda e os
    dados lidos e os medicamentos à direita. Se o PDF não tiver texto, os
    medicamentos vêm do próprio Receituário.
