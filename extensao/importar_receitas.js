@@ -534,6 +534,7 @@
     const MAX_TENTATIVAS_COMANDO = 3;
 
     const MESES_JANELA_LISTA = 10;
+    const TEMPO_NAVEGACAO_MS = 15000;
     let comandoEmExecucao = null;
     let proximoComando = null;
 
@@ -4604,14 +4605,13 @@
              * recarregar a página, executarFluxoAuxiliar continuará daqui.
              */
             salvarEstadoAuxiliar(estado);
-            botaoReceituario.click();
 
-            filtro = await esperarElemento(
-                'select[wicketpath="panelContainer_nodePanel_form_containerHistorico_filtroHistorico"]',
-                Math.min(
-                    TEMPO_ETAPA_AUXILIAR_MS,
-                    tempoRestanteAuxiliarSeguro()
-                )
+            filtro = await clicarAteAparecer(
+                () => document.querySelector('a[wicketpath="nodes_4_btnNode"]'),
+                () => document.querySelector(
+                    'select[wicketpath="panelContainer_nodePanel_form_containerHistorico_filtroHistorico"]'
+                ),
+                Math.min(TEMPO_NAVEGACAO_MS, tempoRestanteAuxiliarSeguro())
             );
 
             if (!filtro) {
@@ -5209,24 +5209,14 @@
                 estado.etapa = "tele_saude";
             }
             salvarEstadoAuxiliar(estado);
-            clicarElementoCompleto(
-                botaoHistorico
-            );
 
-            const encontrou =
-                await esperarCondicao(
-                    () =>
-                        document.querySelector(
-                            seletorCorpo
-                        ) ||
-                        localizarAbaHistoricoPorTexto(
-                            "Anexos"
-                        ),
-                    Math.min(
-                        TEMPO_ETAPA_AUXILIAR_MS,
-                        tempoRestanteAuxiliarSeguro()
-                    )
-                );
+            const encontrou = await clicarAteAparecer(
+                () => document.querySelector('a[wicketpath="nodes_1_btnNode"]'),
+                () =>
+                    document.querySelector(seletorCorpo) ||
+                    localizarAbaHistoricoPorTexto("Anexos"),
+                Math.min(TEMPO_NAVEGACAO_MS, tempoRestanteAuxiliarSeguro())
+            );
 
             if (!encontrou) {
                 throw new Error(
@@ -5259,16 +5249,11 @@
             estado.etapa = "tele_saude";
         }
         salvarEstadoAuxiliar(estado);
-        clicarElementoCompleto(
-            abaAnexos
-        );
 
-        corpo = await esperarElemento(
-            seletorCorpo,
-            Math.min(
-                TEMPO_ETAPA_AUXILIAR_MS,
-                tempoRestanteAuxiliarSeguro()
-            )
+        corpo = await clicarAteAparecer(
+            () => localizarAbaHistoricoPorTexto("Anexos"),
+            () => document.querySelector(seletorCorpo),
+            Math.min(TEMPO_NAVEGACAO_MS, tempoRestanteAuxiliarSeguro())
         );
 
         if (!corpo) {
@@ -9326,6 +9311,53 @@
     /* ------------------------------------------------------------------ */
     /* FUNÇÕES COMUNS                                                     */
     /* ------------------------------------------------------------------ */
+
+    /*
+     * Clique de navegação do prontuário. Logo que a página abre, o CELK
+     * (Wicket) pode ainda não ter ligado os botões: o clique é ignorado em
+     * silêncio. Por isso espera a página terminar de carregar e, se nada
+     * acontecer, clica de novo. Se o clique recarregar a página, este
+     * contexto acaba e o fluxo continua na página nova.
+     */
+    async function clicarAteAparecer(obterBotao, condicao, limiteMs) {
+        const fim = Date.now() + Math.max(0, limiteMs);
+
+        await esperarCondicao(
+            () => document.readyState === "complete",
+            Math.min(4000, Math.max(0, fim - Date.now()))
+        );
+
+        const jaPronto = condicao();
+
+        if (jaPronto) {
+            return jaPronto;
+        }
+
+        let tentativas = 0;
+
+        while (Date.now() < fim) {
+            const botao = obterBotao();
+
+            if (botao) {
+                tentativas += 1;
+                clicarElementoCompleto(botao);
+            }
+
+            const achou = await esperarCondicao(
+                condicao,
+                Math.min(tentativas < 3 ? 2500 : 4000, Math.max(0, fim - Date.now()))
+            );
+
+            if (achou) {
+                if (tentativas > 1) {
+                    registrarTempo("navegacao:cliques", performance.now(), `${tentativas}`);
+                }
+                return achou;
+            }
+        }
+
+        return null;
+    }
 
     function quandoDOMPronto(callback) {
         if (document.readyState === "loading") {
