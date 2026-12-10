@@ -2088,14 +2088,16 @@
                 botao.classList.add("tm-celk-lr-aberta");
             }
 
+            /*
+             * Só data e tipo, um embaixo do outro. Profissional, origem e
+             * validade ficam na dica (passar o mouse) e no painel.
+             */
             const partes = [
                 ["tm-celk-lr-data", item.dataHora ? item.dataHora.slice(0, 10) : "Sem data"],
-                ["tm-celk-lr-tipo", item.tipoReceita || "Tipo não informado"],
                 [
-                    "tm-celk-lr-prof",
-                    item.origemReceita === "tele_saude"
-                        ? "Tele Saúde"
-                        : simplificarProfissionalDoCard(item.profissional)
+                    "tm-celk-lr-tipo",
+                    item.tipoReceita ||
+                        (item.origemReceita === "tele_saude" ? "Tele Saúde" : "Tipo não informado")
                 ]
             ];
 
@@ -2106,29 +2108,16 @@
                 botao.appendChild(span);
             }
 
-            const selo = document.createElement("span");
-            selo.className = "tm-celk-lr-selo";
-
-            if (!item.ativa) {
-                selo.classList.add("tm-celk-lr-selo-off");
-                selo.textContent = item.situacao || "Inativa";
-            } else if (item.estadoValidade === "vencida") {
-                selo.classList.add("tm-celk-lr-selo-off");
-                selo.textContent = `Vencida em ${item.validadeAte}`;
-            } else if (item.estadoValidade === "valida") {
-                selo.textContent = `Até ${item.validadeAte}`;
-            } else {
-                selo.classList.add("tm-celk-lr-selo-conferir");
-                selo.textContent = "Conferir validade";
-            }
-
-            botao.appendChild(selo);
             botao.title = [
                 item.dataHora,
                 item.tipoReceita,
-                item.profissional,
+                item.origemReceita === "tele_saude" ? "Tele Saúde" : item.profissional,
                 item.descricao,
-                item.rotuloValidade
+                !item.ativa
+                    ? item.situacao
+                    : item.estadoValidade === "vencida"
+                      ? `Vencida em ${item.validadeAte}`
+                      : item.rotuloValidade
             ].filter(Boolean).join(" — ");
 
             botao.addEventListener("click", () => abrirReceitaDaLista(item));
@@ -2710,6 +2699,22 @@
                     viewport,
                     textDivs: []
                 }).promise;
+
+                /*
+                 * Como no visualizador do PDF.js: um bloco no fim da camada
+                 * que, enquanto o botão do mouse está apertado, cobre os
+                 * espaços vazios. Sem ele, arrastar por um espaço entre
+                 * linhas selecionava a página inteira de uma vez.
+                 */
+                const fim = document.createElement("div");
+                fim.className = "tm-celk-pr-fim-texto";
+                camada.appendChild(fim);
+                camada.addEventListener("mousedown", () => {
+                    fim.classList.add("tm-celk-ativo");
+                });
+                document.addEventListener("mouseup", () => {
+                    fim.classList.remove("tm-celk-ativo");
+                });
             } catch (erro) {
                 console.warn("[CELK TM] Camada de texto do PDF indisponível:", erro);
             }
@@ -3311,8 +3316,10 @@
                 }
                 .tm-celk-lr-item {
                     display: inline-flex;
-                    align-items: center;
-                    gap: 8px;
+                    flex-direction: column;
+                    align-items: flex-start;
+                    gap: 2px;
+                    min-width: 108px;
                     padding: 6px 10px;
                     border: 1px solid #90caf9;
                     border-radius: 6px;
@@ -3334,6 +3341,7 @@
                 }
                 .tm-celk-lr-tipo {
                     color: #333;
+                    white-space: nowrap;
                 }
                 .tm-celk-lr-prof {
                     color: #555;
@@ -3490,6 +3498,35 @@
                 .tm-celk-pr-camada-texto ::selection {
                     background: rgba(21, 101, 192, 0.3);
                     color: transparent;
+                }
+                .tm-celk-pr-fim-texto {
+                    display: block;
+                    position: absolute;
+                    inset: 100% 0 0;
+                    z-index: -1;
+                    cursor: default;
+                    user-select: none;
+                }
+                .tm-celk-pr-fim-texto.tm-celk-ativo {
+                    top: 0;
+                }
+                .tm-celk-pr-camada-texto br::selection {
+                    background: transparent;
+                }
+                /*
+                 * Receitas de duas vias vêm com a página girada (/Rotate 90).
+                 * A camada de texto é montada sem o giro e girada aqui, como
+                 * no visualizador do PDF.js; sem isso a seleção saía em
+                 * barras verticais fora do lugar.
+                 */
+                .tm-celk-pr-camada-texto[data-main-rotation="90"] {
+                    transform: rotate(90deg) translateY(-100%);
+                }
+                .tm-celk-pr-camada-texto[data-main-rotation="180"] {
+                    transform: rotate(180deg) translate(-100%, -100%);
+                }
+                .tm-celk-pr-camada-texto[data-main-rotation="270"] {
+                    transform: rotate(270deg) translateX(-100%);
                 }
                 .tm-celk-pr-fundo [hidden] {
                     display: none !important;
@@ -4408,7 +4445,14 @@
             return { pdf: relatorio.bytes.slice(0) };
         }
 
-        return { textoRelatorio: relatorio.texto || "" };
+        /* Sem scripts e estilos; e só se parecer mesmo uma receita. */
+        const texto = String(relatorio.texto || "")
+            .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+            .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
+
+        return pareceConteudoDeReceita(texto)
+            ? { textoRelatorio: texto }
+            : {};
     }
 
     async function abrirReceitaDoReceituario(item, estado) {
@@ -7818,9 +7862,15 @@
             .replace(/\\u0026/g, "&")
             .replace(/\\\//g, "/");
         const resultados = [];
+        /*
+         * Sem "src=" genérico: ele pegava o <script src> do Google Tag
+         * Manager da página e o código do script aparecia como receita.
+         * Só iframe/embed/object, que são onde um visualizador põe o PDF.
+         */
         const expressoes = [
             /window\.open\(\s*["']([^"']+)["']/gi,
-            /(?:location(?:\.href)?|src)\s*=\s*["']([^"']+)["']/gi,
+            /location(?:\.href)?\s*=\s*["']([^"']+)["']/gi,
+            /<(?:iframe|embed|object)\b[^>]*?\b(?:src|data)\s*=\s*["']([^"']+)["']/gi,
             /["']([^"']+(?:\.pdf(?:\?[^"']*)?|relatorio[^"']*|report[^"']*|impress[^"']*))["']/gi
         ];
 
@@ -7914,6 +7964,27 @@
                 continue;
             }
 
+            /* Só endereços do próprio CELK, e nunca scripts, estilos ou imagens. */
+            let destino;
+
+            try {
+                destino = new URL(urlCandidata);
+            } catch (erro) {
+                continue;
+            }
+
+            if (
+                destino.origin !== location.origin ||
+                /\.(?:js|css|png|jpe?g|gif|svg|ico|woff2?)$/i.test(destino.pathname)
+            ) {
+                continue;
+            }
+
+            console.info(
+                "[CELK TM] Relatório: seguindo",
+                destino.pathname + destino.search.slice(0, 80)
+            );
+
             try {
                 return await baixarRelatorio(
                     urlCandidata,
@@ -7929,15 +8000,16 @@
         }
 
         /*
-         * Algumas versões abrem uma página HTML que monta o relatório
-         * com JavaScript. O conteúdo é devolvido para o parser, que
-         * produzirá uma mensagem mais precisa caso não haja itens.
+         * Página que não é receita (visualizador montado por JavaScript,
+         * tela de erro...): melhor falhar e usar os itens do Receituário do
+         * que mostrar código como se fosse a receita.
          */
-        return {
-            tipo: "html",
-            texto,
-            url: resposta.url || url
-        };
+        console.info(
+            "[CELK TM] Relatório sem PDF em",
+            new URL(resposta.url || url).pathname,
+            `(${tipo || "sem tipo"}, ${bytes.byteLength} bytes)`
+        );
+        throw new Error("A impressão não devolveu o PDF da receita.");
     }
 
     function decodificarTextoRelatorio(bytes, tipoConteudo) {
