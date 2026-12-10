@@ -802,6 +802,31 @@
                 return;
             }
 
+            if (acao === "liberar-antecipado") {
+                const linha = evento.target.closest(
+                    ".tm-celk-medicamento-linha"
+                );
+                const aviso = evento.target.closest(
+                    ".tm-celk-medicamento-bloqueado"
+                );
+
+                if (linha) {
+                    const prevista =
+                        linha.dataset.proximaDispensacao || "";
+
+                    linha.dataset.proximaOriginal = prevista;
+                    linha.dataset.proximaDispensacao = "";
+                    linha.dataset.liberarAntecipado = "1";
+                    linha.classList.remove("tm-celk-linha-bloqueada");
+
+                    if (aviso) {
+                        aviso.outerHTML =
+                            montarNotaLiberacaoAntecipada(prevista);
+                    }
+                }
+                return;
+            }
+
             if (acao === "passo") {
                 const botaoPasso = evento.target.closest(
                     "[data-acao='passo']"
@@ -936,6 +961,7 @@
 
         document.body.appendChild(fundo);
         instalarCamposNumericos(fundo);
+        instalarBuscaMedicamentos(fundo);
         instalarAtalhosEditor(fundo);
         atualizarResumoMedicamentos(fundo);
 
@@ -1008,6 +1034,327 @@
         if (vazio) {
             vazio.hidden = total > 0;
         }
+    }
+
+    /*
+     * Busca ao digitar no nome do medicamento (3 letras ou mais). Consulta
+     * a mesma fonte do campo de produto do CELK, que traz o nome do
+     * cadastro e o estoque. Sem ela, filtra a lista de fornecidos.
+     */
+    function instalarBuscaMedicamentos(fundo) {
+        const caixa = document.createElement("div");
+        caixa.className = "tm-celk-busca-med";
+        caixa.setAttribute("role", "listbox");
+        caixa.hidden = true;
+        fundo.appendChild(caixa);
+
+        let campoAtual = null;
+        let temporizador = null;
+        let sequencia = 0;
+        let itens = [];
+        let ativo = -1;
+
+        const fechar = () => {
+            clearTimeout(temporizador);
+            sequencia += 1;
+            caixa.hidden = true;
+            caixa.innerHTML = "";
+            itens = [];
+            ativo = -1;
+        };
+
+        const posicionar = () => {
+            if (!campoAtual) {
+                return;
+            }
+
+            const r = campoAtual.getBoundingClientRect();
+            caixa.style.left = `${Math.round(r.left)}px`;
+            caixa.style.top = `${Math.round(r.bottom + 2)}px`;
+            caixa.style.width = `${Math.round(Math.max(r.width, 340))}px`;
+        };
+
+        const marcar = () => {
+            caixa.querySelectorAll("[data-i]").forEach(elemento => {
+                elemento.classList.toggle(
+                    "tm-celk-busca-ativo",
+                    Number(elemento.dataset.i) === ativo
+                );
+            });
+            caixa
+                .querySelector(".tm-celk-busca-ativo")
+                ?.scrollIntoView({ block: "nearest" });
+        };
+
+        const escolher = indice => {
+            const item = itens[indice];
+
+            if (!item || !campoAtual) {
+                return;
+            }
+
+            const campo = campoAtual;
+            campo.value = item.nome;
+            campo.dispatchEvent(new Event("change", { bubbles: true }));
+            fechar();
+            campo.focus();
+        };
+
+        const mostrar = html => {
+            caixa.innerHTML = html;
+            posicionar();
+            caixa.hidden = false;
+        };
+
+        const renderizar = (resultado, termo) => {
+            itens = resultado.itens;
+            ativo = itens.length ? 0 : -1;
+
+            if (!itens.length) {
+                mostrar(
+                    `<div class="tm-celk-busca-vazia">Nada encontrado para “${escapeHtml(termo)}”.</div>`
+                );
+                return;
+            }
+
+            mostrar(
+                itens
+                    .map((item, indice) => {
+                        const zerado = ehValorCelkZero(item.estoque);
+                        const estoque =
+                            item.estoque === ""
+                                ? ""
+                                : zerado
+                                    ? "sem estoque"
+                                    : `estoque ${escapeHtml(item.estoque)}`;
+
+                        return `
+                            <div
+                                class="tm-celk-busca-item${zerado ? " tm-celk-busca-sem" : ""}"
+                                data-i="${indice}"
+                                role="option"
+                            >
+                                <span class="tm-celk-busca-nome">${escapeHtml(item.nome)}</span>
+                                <span class="tm-celk-busca-estoque">${
+                                    [escapeHtml(item.unidade || ""), estoque]
+                                        .filter(Boolean)
+                                        .join(" · ")
+                                }</span>
+                            </div>
+                        `;
+                    })
+                    .join("") +
+                (
+                    resultado.origem === "catalogo"
+                        ? '<div class="tm-celk-busca-rodape">Lista de fornecidos (sem consulta ao estoque do CELK)</div>'
+                        : ""
+                )
+            );
+            marcar();
+        };
+
+        fundo.addEventListener("input", evento => {
+            const campo = evento.target.closest?.("[data-med='nome']");
+
+            if (!campo) {
+                return;
+            }
+
+            campoAtual = campo;
+            const termo = normalizarEspacos(campo.value);
+
+            if (termo.length < 3) {
+                fechar();
+                return;
+            }
+
+            /* a lista nativa (datalist) competiria com a busca */
+            campo.removeAttribute("list");
+            clearTimeout(temporizador);
+
+            temporizador = setTimeout(async () => {
+                const minha = ++sequencia;
+
+                if (caixa.hidden) {
+                    mostrar('<div class="tm-celk-busca-vazia">Buscando…</div>');
+                }
+
+                const resultado = await buscarProdutosParaEditor(termo);
+
+                if (
+                    minha !== sequencia ||
+                    campoAtual !== campo ||
+                    document.activeElement !== campo
+                ) {
+                    return;
+                }
+
+                renderizar(resultado, termo);
+            }, 300);
+        });
+
+        /*
+         * Fase de captura: as teclas da busca não podem chegar ao atalho
+         * do editor (Esc fecha a janela, Enter dispara ações).
+         */
+        fundo.addEventListener(
+            "keydown",
+            evento => {
+                if (caixa.hidden || evento.target !== campoAtual) {
+                    return;
+                }
+
+                if (evento.key === "ArrowDown" || evento.key === "ArrowUp") {
+                    if (!itens.length) {
+                        return;
+                    }
+
+                    evento.preventDefault();
+                    evento.stopPropagation();
+                    const passo = evento.key === "ArrowDown" ? 1 : -1;
+                    ativo = (ativo + passo + itens.length) % itens.length;
+                    marcar();
+                    return;
+                }
+
+                if (
+                    evento.key === "Enter" &&
+                    !evento.ctrlKey &&
+                    !evento.metaKey
+                ) {
+                    if (ativo >= 0) {
+                        evento.preventDefault();
+                        evento.stopPropagation();
+                        escolher(ativo);
+                    }
+                    return;
+                }
+
+                if (evento.key === "Escape") {
+                    evento.preventDefault();
+                    evento.stopPropagation();
+                    fechar();
+                    return;
+                }
+
+                if (evento.key === "Tab") {
+                    fechar();
+                }
+            },
+            true
+        );
+
+        caixa.addEventListener("mousedown", evento => {
+            /* mantém o foco no campo */
+            evento.preventDefault();
+
+            const opcao = evento.target.closest("[data-i]");
+
+            if (opcao) {
+                escolher(Number(opcao.dataset.i));
+            }
+        });
+
+        fundo.addEventListener("focusout", evento => {
+            if (evento.target === campoAtual) {
+                setTimeout(() => {
+                    if (document.activeElement !== campoAtual) {
+                        fechar();
+                    }
+                }, 120);
+            }
+        });
+
+        fundo.addEventListener(
+            "scroll",
+            () => {
+                if (!caixa.hidden) {
+                    posicionar();
+                }
+            },
+            true
+        );
+    }
+
+    async function buscarProdutosParaEditor(termo) {
+        const fonte = obterFonteTokenInput(SELETOR_PRODUTO_WRAPPER);
+
+        if (fonte) {
+            try {
+                const resultados = await consultarFonteTokenInput(
+                    fonte.$,
+                    fonte.original,
+                    fonte.settings,
+                    fonte.url,
+                    termo
+                );
+                const propriedade =
+                    fonte.settings.propertyToSearch || "name";
+
+                const itens = resultados
+                    .filter(item => item && item[propriedade])
+                    .map(item => ({
+                        nome: normalizarEspacos(String(item[propriedade])),
+                        unidade: normalizarEspacos(item.unidade || ""),
+                        estoque: String(
+                            item.estoqueDisponivel ??
+                            item.estoqueUnidade ??
+                            ""
+                        )
+                    }))
+                    .filter(item => !produtoEstaInativo(item.nome));
+
+                /* com estoque primeiro, mantendo a ordem do CELK */
+                itens.sort(
+                    (a, b) =>
+                        Number(ehValorCelkZero(a.estoque)) -
+                        Number(ehValorCelkZero(b.estoque))
+                );
+
+                return {
+                    origem: "celk",
+                    itens: itens.slice(0, 40)
+                };
+            } catch (erro) {
+                console.warn(
+                    "[CELK Preenchimento] Busca de produtos falhou; " +
+                    "usando a lista de fornecidos:",
+                    erro?.message || erro
+                );
+            }
+        }
+
+        const procurado = normalizarAutocomplete(termo);
+        const posicao = nome => {
+            if (normalizarAutocomplete(nome).startsWith(procurado)) {
+                return 0;
+            }
+
+            return normalizarEspacos(nome)
+                .split(/[\s/+-]+/)
+                .some(palavra =>
+                    normalizarAutocomplete(palavra).startsWith(procurado)
+                )
+                ? 1
+                : 2;
+        };
+
+        return {
+            origem: "catalogo",
+            itens: CATALOGO_MEDICAMENTOS_FORNECIDOS
+                .filter(nome =>
+                    normalizarAutocomplete(nome).includes(procurado)
+                )
+                .map(nome => ({ nome, ordem: posicao(nome) }))
+                .sort((a, b) => a.ordem - b.ordem)
+                .map(item => item.nome)
+                .slice(0, 40)
+                .map(nome => ({
+                    nome,
+                    unidade: "",
+                    estoque: ""
+                }))
+        };
     }
 
     const SELETOR_CAMPOS_NUMERICOS =
@@ -1115,6 +1462,8 @@
                 }"
                 data-indice="${indice}"
                 data-proxima-dispensacao="${escapeAtributo(item.proximaDispensacao || "")}"
+                data-liberar-antecipado="${item.liberarAntecipado ? "1" : ""}"
+                data-proxima-original="${escapeAtributo(item.proximaOriginal || "")}"
             >
                 <div class="tm-celk-numero">${indice + 1}</div>
 
@@ -1230,11 +1579,31 @@
                             <p class="tm-celk-medicamento-bloqueado">
                                 Já dispensado — próxima liberação em
                                 <strong>${escapeHtml(item.proximaDispensacao)}</strong>.
+                                <button
+                                    type="button"
+                                    data-acao="liberar-antecipado"
+                                    class="tm-celk-liberar-antecipado"
+                                    title="Remove o aviso e dispensa este item mesmo assim"
+                                >Liberar mesmo assim</button>
                             </p>
                         `
-                        : ""
+                        : item.liberarAntecipado
+                            ? montarNotaLiberacaoAntecipada(item.proximaOriginal)
+                            : ""
                 }
             </div>
+        `;
+    }
+
+    function montarNotaLiberacaoAntecipada(dataPrevista) {
+        return `
+            <p class="tm-celk-liberado-antecipado">
+                Liberação antecipada${
+                    dataPrevista
+                        ? ` — a próxima seria em <strong>${escapeHtml(dataPrevista)}</strong>`
+                        : ""
+                }.
+            </p>
         `;
     }
 
@@ -1543,7 +1912,12 @@
                     proximaDispensacao:
                         normalizarEspacos(
                             linha.dataset.proximaDispensacao || ""
-                        )
+                        ),
+                    liberarAntecipado:
+                        linha.dataset.liberarAntecipado === "1",
+                    proximaOriginal: normalizarEspacos(
+                        linha.dataset.proximaOriginal || ""
+                    )
                 };
             })
             .filter(item => item.nome);
@@ -1746,6 +2120,7 @@
             const medicamento = receita.medicamentos[indice];
 
             if (
+                !medicamento.liberarAntecipado &&
                 dataProximaDispensacaoEhFutura(
                     medicamento.proximaDispensacao
                 )
@@ -1912,22 +2287,39 @@
             );
         }
 
-        if (abertura.tipo === "ja_dispensado") {
-            return await fecharAvisoMedicamentoJaDispensado(
-                abertura.aviso
-            );
-        }
+        let modal = null;
 
-        if (
+        if (abertura.tipo === "ja_dispensado") {
+            if (!medicamento.liberarAntecipado) {
+                return await fecharAvisoMedicamentoJaDispensado(
+                    abertura.aviso
+                );
+            }
+
+            /*
+             * Liberação antecipada escolhida na revisão: fecha só o aviso
+             * do CELK e segue com a janela do item, como o operador faria.
+             */
+            await fecharSomenteAvisoJaDispensado(abertura.aviso);
+            modal = await aguardarModalItemDispensar(4000);
+
+            if (!modal) {
+                throw new Error(
+                    `Depois do aviso de já dispensado, o CELK não abriu o ` +
+                    `item de ${medicamento.nome}; a liberação antecipada ` +
+                    "não foi aceita."
+                );
+            }
+        } else if (
             abertura.tipo !== "item" ||
             !abertura.modal
         ) {
             throw new Error(
                 `O CELK abriu uma janela inesperada para ${medicamento.nome}.`
             );
+        } else {
+            modal = abertura.modal;
         }
-
-        const modal = abertura.modal;
         await preencherModalItemDispensar(
             modal,
             medicamento
@@ -1959,6 +2351,25 @@
         }
 
         if (confirmacao.tipo === "ja_dispensado") {
+            if (medicamento.liberarAntecipado) {
+                await fecharSomenteAvisoJaDispensado(
+                    confirmacao.aviso
+                );
+
+                const entrou = await aguardarCondicao(
+                    () => obterLinhasReais(corpo).length > linhasAntes,
+                    4000
+                );
+
+                if (entrou) {
+                    return {
+                        adicionado: true,
+                        ignoradoSemEstoque: false,
+                        ignoradoJaDispensado: false
+                    };
+                }
+            }
+
             return await fecharAvisoMedicamentoJaDispensado(
                 confirmacao.aviso
             );
@@ -2061,6 +2472,10 @@
                 ".w_right"
             )
         ].find(elemento => {
+            if (elemento.style.display === "none") {
+                return false;
+            }
+
             const titulo = normalizar(
                 elemento.querySelector(
                     ".w_captionText"
@@ -2115,6 +2530,37 @@
                     "a.w_close"
                 )
         };
+    }
+
+    async function fecharSomenteAvisoJaDispensado(aviso) {
+        const botoes = [
+            aviso?.botaoFechar,
+            aviso?.modal?.querySelector("a.w_close")
+        ];
+
+        for (const botao of botoes) {
+            if (!botao) {
+                continue;
+            }
+
+            botao.click();
+
+            if (
+                await aguardarCondicao(
+                    () => !localizarAvisoMedicamentoJaDispensado(),
+                    2500
+                )
+            ) {
+                return;
+            }
+        }
+
+        const restante = localizarAvisoMedicamentoJaDispensado();
+
+        if (restante?.modal) {
+            restante.modal.style.display = "none";
+            restante.modal.style.pointerEvents = "none";
+        }
     }
 
     async function fecharAvisoMedicamentoJaDispensado(
@@ -2673,12 +3119,7 @@
         }) || null;
     }
 
-    async function selecionarTokenPorApi(
-        seletorWrapper,
-        texto,
-        descricao,
-        opcoes = {}
-    ) {
+    function obterFonteTokenInput(seletorWrapper) {
         const $ = window.jQuery;
 
         if (typeof $ !== "function" || typeof $.fn?.tokenInput !== "function") {
@@ -2707,6 +3148,22 @@
             return null;
         }
 
+        return { $, original, settings, url };
+    }
+
+    async function selecionarTokenPorApi(
+        seletorWrapper,
+        texto,
+        descricao,
+        opcoes = {}
+    ) {
+        const fonte = obterFonteTokenInput(seletorWrapper);
+
+        if (!fonte) {
+            return null;
+        }
+
+        const { $, original, settings, url } = fonte;
         const propriedade = settings.propertyToSearch || "name";
         const minimo = Number(settings.minChars) || 1;
         const desejado = normalizarAutocompleteParaCampo(texto, opcoes);
@@ -4415,6 +4872,89 @@
                 color: var(--tm-vermelho-escuro);
                 font-size: 8.5px;
                 line-height: 1.25;
+            }
+
+            .tm-celk-liberar-antecipado {
+                margin-left: 6px;
+                padding: 0 6px !important;
+                border: 1px solid var(--tm-vermelho-escuro) !important;
+                border-radius: 3px !important;
+                background: #fff !important;
+                color: var(--tm-vermelho-escuro) !important;
+                font-size: 8.5px !important;
+                line-height: 1.5 !important;
+                cursor: pointer;
+            }
+
+            .tm-celk-liberar-antecipado:hover {
+                background: var(--tm-vermelho-escuro) !important;
+                color: #fff !important;
+            }
+
+            .tm-celk-liberado-antecipado {
+                grid-column: 2 / -1;
+                margin: 0;
+                padding: 2px 6px;
+                border: 1px solid #f0d59a;
+                border-radius: 4px;
+                background: #fdf6e3;
+                color: #8a5a00 !important;
+                font-size: 8.5px;
+                line-height: 1.25;
+            }
+
+            .tm-celk-busca-med {
+                position: fixed;
+                z-index: 2147483647;
+                max-height: 260px;
+                overflow-y: auto;
+                border: 1px solid var(--tm-borda-forte);
+                border-radius: 4px;
+                background: #fff;
+                box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
+                font-size: 12px;
+                color: #1f2933;
+            }
+
+            .tm-celk-busca-med[hidden] {
+                display: none !important;
+            }
+
+            .tm-celk-busca-item {
+                display: flex;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 5px 8px;
+                cursor: pointer;
+                border-bottom: 1px solid #eef1f4;
+            }
+
+            .tm-celk-busca-item.tm-celk-busca-ativo,
+            .tm-celk-busca-item:hover {
+                background: #e8f1fb;
+            }
+
+            .tm-celk-busca-nome {
+                font-weight: 600;
+            }
+
+            .tm-celk-busca-estoque {
+                flex: none;
+                color: #52606d;
+                font-size: 11px;
+            }
+
+            .tm-celk-busca-sem .tm-celk-busca-nome,
+            .tm-celk-busca-sem .tm-celk-busca-estoque {
+                color: #a1201b;
+                font-weight: 400;
+            }
+
+            .tm-celk-busca-vazia,
+            .tm-celk-busca-rodape {
+                padding: 6px 8px;
+                color: #52606d;
+                font-size: 11px;
             }
 
             .tm-celk-adicionar-medicamento {

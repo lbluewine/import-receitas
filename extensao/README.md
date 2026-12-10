@@ -36,6 +36,13 @@ direta falhar, o Preencher volta sozinho a digitar no campo e escolher na
 lista, como antes. No console aparece "Selecionado (injetado)" quando o
 caminho novo foi usado.
 
+Na revisão ("Revisar dados da dispensação"), o nome do medicamento tem
+busca ao digitar 3 letras: mostra os produtos do cadastro do Celk com
+unidade e estoque (↑/↓ e Enter, ou clique). Item marcado como "Já
+dispensado" tem o botão "Liberar mesmo assim", para adiantar a dispensação;
+se o Celk mostrar o aviso de já dispensado, só o aviso é fechado e o item
+segue.
+
 O prontuário fica aberto num quadro oculto enquanto a lista estiver na
 tela. As receitas do Receituário aparecem primeiro; as da Tele Saúde entram
 logo depois. Com a lista na tela, as receitas válidas vão sendo abertas em
